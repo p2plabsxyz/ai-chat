@@ -1,4 +1,21 @@
 # peersky://p2p/ai-chat/
-Local LLM chat in PeerSky Browser
+
+Chat with AI models that run on your own devices, in PeerSky Browser.
+
+```mermaid
+flowchart LR
+  chat[AI Chat] --> peersky[PeerSky]
+  peersky --> here[A model on this computer]
+  peersky --> mesh[Your AI mesh devices]
+  peersky -. web search .-> ddg[DuckDuckGo]
+  ddg -. finds .-> pages[Pages]
+  pages -. read by .-> peersky
+```
+
+AI Chat is just a page. PeerSky runs the model for it, on this computer or on your other computers and phones in your AI mesh. Chats stay on your devices.
+
+With web search on, the model decides when the web helps. DuckDuckGo gets your question and a few search words, your computer reads the pages it finds, and the answer cites them. Turn on a VPN so DuckDuckGo and the sites don't see your IP address.
+
+With a voice and a picture model from Settings > AI / LLMs, you can talk to it in voice mode, speak a message instead of typing, have answers read aloud, and ask it to draw. That runs on your devices too.
 
 Docs: https://github.com/p2plabsxyz/peersky-browser/blob/main/docs/LLM.md

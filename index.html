@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <link rel="icon" type="image/png" href="peersky://static/assets/ai-chat.ico" />
     <title>AI Chat</title>
+    <link rel="stylesheet" href="./model-menu.css" />
     <style>
       @import url("browser://theme/vars.css");
 
@@ -43,13 +44,21 @@
         padding: 0.75rem 1rem; border-bottom: 1px solid var(--border);
       }
       #sidebar-title { font-size: 0.9rem; font-weight: 600; }
-      #new-chat-btn {
-        all: unset; cursor: pointer;
-        display: flex; align-items: center; justify-content: center;
-        padding: 4px; border-radius: 50%;
+      /* Icons drawn in the text colour, so they follow light and dark. */
+      .icon {
+        display: block; width: 16px; height: 16px; flex-shrink: 0; background-color: currentColor;
+        -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
       }
-      #new-chat-btn img { width: 18px; height: 18px; filter: invert(50%); transition: filter 0.15s; }
-      #new-chat-btn:hover img { filter: invert(90%); }
+      .icon-btn {
+        all: unset; box-sizing: border-box; cursor: pointer; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 30px; height: 30px; border-radius: 8px; color: var(--muted);
+        transition: background 0.12s, color 0.12s;
+      }
+      .icon-btn:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+      .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      #new-chat-btn { width: 34px; height: 34px; }
+      #new-chat-btn .icon { width: 30px; height: 30px; }
 
       #history-list { flex: 1; overflow-y: auto; padding: 4px 0; }
       #history-list::-webkit-scrollbar { width: 4px; }
@@ -104,13 +113,30 @@
 
       #welcome {
         flex: 1; display: flex; flex-direction: column;
-        align-items: center; justify-content: center; gap: 10px;
-        padding: 2rem; text-align: center;
+        align-items: center; justify-content: center; gap: 14px;
+        padding: 2rem 1rem; text-align: center;
       }
-      #welcome h2 { font-size: 1.25rem; color: var(--text); }
-      #welcome p  { font-size: 0.85rem; color: var(--muted); max-width: 320px; line-height: 1.6; }
-      #welcome a  { color: var(--accent); text-decoration: none; }
-      #welcome a:hover { text-decoration: underline; }
+      #welcome h2 { font-size: 1.3rem; font-weight: 650; color: var(--text); }
+      .start-grid {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+        width: 100%; max-width: 560px;
+      }
+      @media (max-width: 640px) { .start-grid { grid-template-columns: minmax(0, 1fr); } }
+      .start-card {
+        all: unset; box-sizing: border-box; cursor: pointer;
+        display: flex; flex-direction: column; gap: 4px; min-height: 84px;
+        padding: 12px 14px; border-radius: 12px; text-align: left;
+        border: 1px solid var(--border); background: color-mix(in srgb, var(--text) 3%, var(--chat-bg));
+        transition: background 0.12s, border-color 0.12s;
+      }
+      .start-card:hover { background: var(--hover); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+      .start-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .start-card-title { font-size: 0.86rem; font-weight: 600; color: var(--text); }
+      .start-card-prompt {
+        font-size: 0.78rem; line-height: 1.4; color: var(--muted);
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      }
+      .start-trust { font-size: 0.78rem; color: var(--muted); max-width: 520px; line-height: 1.55; }
 
       /* ── Messages ── */
       .message {
@@ -131,26 +157,215 @@
       .message.msg-user      .msg-bubble { background: var(--msg-self);  border-top-right-radius: 4px; }
       .message.msg-assistant .msg-bubble { background: var(--msg-other); border-top-left-radius: 4px; }
       .msg-bubble img { max-width: 260px; max-height: 200px; border-radius: 8px; display: block; margin-top: 6px; }
+      .msg-files { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-bottom: 4px; max-width: 100%; }
+      .msg-files img { max-width: 180px; max-height: 140px; border-radius: 8px; display: block; border: 1px solid var(--border); }
+      /* Many pictures: small squares, so the question stays in view. */
+      .msg-files.many img { width: 72px; height: 72px; object-fit: cover; }
+      .file-chip {
+        display: inline-flex; align-items: center; gap: 6px; max-width: 240px; min-width: 0;
+        padding: 5px 9px; border-radius: 8px; font-size: 0.78rem;
+        border: 1px solid var(--border); background: var(--msg-other); color: var(--text);
+      }
+      .file-chip .icon { width: 14px; height: 14px; color: var(--muted); }
+      .file-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .message.queued .msg-bubble { opacity: 0.72; outline: 1px dashed var(--border); outline-offset: 2px; }
       .msg-thinking { color: var(--muted); font-style: italic; }
+      /* No words yet for a while: why, quietly, under Thinking. */
+      .msg-slow { margin-top: 6px; font-size: 0.76rem; color: var(--muted); white-space: normal; }
+
+      /* Answers drawn from markdown (markdown.js). An answer with code or a
+         table gets more of the width. */
+      .message.msg-assistant:has(.md-code, .md-table, .md-math-block) { max-width: min(92%, 880px); }
+      .msg-bubble.md { white-space: normal; line-height: 1.55; min-width: 0; }
+      .msg-bubble.md > :first-child { margin-top: 0; }
+      .msg-bubble.md > :last-child { margin-bottom: 0; }
+      .md p, .md ul, .md ol, .md blockquote, .md .md-code, .md .md-table, .md .md-math-block { margin: 0.55em 0; }
+      .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 0.8em 0 0.35em; line-height: 1.3; font-weight: 650; }
+      .md h1 { font-size: 1.25em; }
+      .md h2 { font-size: 1.15em; }
+      .md h3 { font-size: 1.06em; }
+      .md h4, .md h5, .md h6 { font-size: 1em; }
+      .md ul, .md ol { padding-left: 1.5em; }
+      .md li + li { margin-top: 0.25em; }
+      .md li > ul, .md li > ol { margin: 0.25em 0; }
+      .md li::marker { color: var(--muted); }
+      .md .md-tight-text { display: block; }
+      .md li.md-task { list-style: none; margin-left: -1.35em; }
+      .md .md-check { display: inline-block; width: 1.35em; color: var(--muted); }
+      .md li.md-task > .md-check + .md-tight-text, .md li.md-task > .md-check + p { display: inline; }
+      .md .md-check.done { color: var(--accent); }
+      .md strong { font-weight: 650; }
+      .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+      .md blockquote { padding: 0.1em 0 0.1em 0.85em; border-left: 3px solid var(--border); color: var(--muted); }
+      .md hr { border: 0; border-top: 1px solid var(--border); margin: 0.9em 0; }
+      .md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .md .md-inline-code {
+        font-size: 0.85em; padding: 0.12em 0.36em; border-radius: 5px;
+        background: color-mix(in srgb, var(--text) 9%, transparent);
+      }
+      .md .md-code { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--chat-bg); }
+      .md .md-code-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 4px 6px 4px 12px; font-size: 0.72rem; color: var(--muted);
+        border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--text) 4%, var(--chat-bg));
+      }
+      .md .md-code-lang { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-transform: lowercase; }
+      .md .md-code-copy {
+        border: 1px solid var(--border); background: transparent; color: var(--text);
+        border-radius: 6px; padding: 2px 9px; font: inherit; font-size: 0.72rem; cursor: pointer;
+      }
+      .md .md-code-copy:hover { background: var(--hover); }
+      .md .md-code-copy:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+      .md .md-code pre { margin: 0; padding: 10px 12px; overflow-x: auto; line-height: 1.45; tab-size: 4; }
+      .md .md-code pre code { font-size: 0.82rem; white-space: pre; }
+      .md .md-tk-com { color: var(--muted); font-style: italic; }
+      .md .md-tk-str { color: color-mix(in srgb, #1f9d63 72%, var(--text)); }
+      .md .md-tk-num, .md .md-tk-attr { color: color-mix(in srgb, #d97706 72%, var(--text)); }
+      .md .md-tk-kw { color: color-mix(in srgb, #7c5cff 68%, var(--text)); font-weight: 600; }
+      .md .md-tk-tag { color: color-mix(in srgb, #2f80ed 72%, var(--text)); }
+      .md .md-table { max-width: 100%; overflow-x: auto; }
+      .md table { border-collapse: collapse; font-size: 0.86rem; }
+      .md th, .md td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; vertical-align: top; }
+      /* Cells break between words only: a wide table scrolls sideways. */
+      .md th, .md td { word-break: normal; overflow-wrap: normal; }
+      .md th { background: color-mix(in srgb, var(--text) 6%, transparent); font-weight: 600; }
+      .md .md-math { font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'Times New Roman', serif; font-size: 1.05em; }
+      .md .md-math-block { display: block; text-align: center; overflow-x: auto; padding: 0.15em 0; }
+      .md .md-frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; font-size: 0.85em; margin: 0 0.1em; }
+      .md .md-frac-num { border-bottom: 1px solid currentColor; padding: 0 0.15em; }
+      .md .md-frac-plain .md-frac-num { border-bottom: 0; }
+      .md .md-frac-den { padding: 0 0.15em; }
+      .md .md-sqrt-body { border-top: 1px solid currentColor; padding: 0 0.1em; }
+      .md .md-sqrt-index { font-size: 0.6em; margin-right: -0.25em; }
+      .md .md-math-box { border: 1px solid currentColor; border-radius: 3px; padding: 0 0.35em; }
+      .md sup, .md sub { font-size: 0.72em; line-height: 0; }
+      .md .md-subsup { display: inline-flex; flex-direction: column; vertical-align: middle; font-size: 0.7em; line-height: 1.15; margin-left: 0.05em; }
+
+      /* A thinking model's reasoning, folded away above the answer. */
+      .msg-reasoning { max-width: 100%; margin-bottom: 4px; font-size: 0.8rem; color: var(--muted); }
+      .msg-reasoning summary { cursor: pointer; width: fit-content; user-select: none; }
+      .msg-reasoning.live summary { animation: gen-pulse 1.4s ease-in-out infinite; }
+      .msg-reasoning-text {
+        margin-top: 4px; padding: 2px 0 2px 10px; border-left: 2px solid var(--border);
+        white-space: pre-wrap; word-break: break-word; line-height: 1.45;
+        max-height: 16rem; overflow-y: auto;
+      }
+      .msg-reasoning + .msg-bubble:empty { display: none; }
+
+      /* An answer from the web: its sources in a row of small cards above it,
+         a note when the search could not help, and its [1], [2] as small
+         links to them. */
+      .web-note { margin-bottom: 4px; font-size: 0.75rem; color: var(--muted); }
+      .msg-sources { align-self: stretch; min-width: 0; max-width: 100%; margin: 2px 0 8px; }
+      .sources-head { margin: 0 0 6px 2px; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
+      .sources-row {
+        display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain;
+        scroll-snap-type: x proximity; padding-bottom: 4px;
+      }
+      .source-card {
+        flex: 0 0 172px; display: flex; flex-direction: column; gap: 5px; min-width: 0;
+        padding: 8px 10px; border-radius: 12px; scroll-snap-align: start;
+        border: 1px solid var(--border); background: color-mix(in srgb, var(--text) 4%, var(--chat-bg));
+        color: var(--text); text-decoration: none; transition: background 0.12s, border-color 0.12s;
+      }
+      .source-card:hover { background: var(--hover); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+      .source-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .source-top { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 0.7rem; color: var(--muted); }
+      .source-badge {
+        flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 0.62rem; font-weight: 700; color: #fff; background: hsl(var(--hue, 210) 55% 42%);
+      }
+      .source-host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .source-n { flex-shrink: 0; font-weight: 600; }
+      .source-title {
+        font-size: 0.78rem; line-height: 1.3; overflow: hidden;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word;
+      }
+      .md a.cite {
+        display: inline-flex; align-items: center; justify-content: center;
+        min-width: 1.35em; height: 1.35em; padding: 0 0.3em; margin: 0 0.1em;
+        border-radius: 999px; font-size: 0.68em; font-weight: 600; line-height: 1;
+        vertical-align: 0.15em; text-decoration: none; word-break: normal;
+        color: var(--text); background: color-mix(in srgb, var(--text) 10%, transparent);
+      }
+      .md a.cite:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+      /* A site's icon in place of its letter, from PeerSky as a data: URL. */
+      .source-badge.icon { background: transparent; border-radius: 3px; overflow: hidden; }
+      .source-badge img { width: 16px; height: 16px; display: block; object-fit: contain; }
+
+      /* A map for a question about a place: OpenStreetMap tiles with a pin,
+         clicked to open DuckDuckGo Maps. The tiles keep their place in a
+         layer as wide as the map, centered, so the pin stays in the middle
+         of a narrower box. */
+      .msg-map { position: relative; align-self: stretch; max-width: 400px; margin: 2px 0 8px; }
+      .map-view {
+        position: relative; display: block; height: var(--map-h, 200px); overflow: hidden;
+        border-radius: 12px; border: 1px solid var(--border); background: #e8eef2;
+      }
+      .map-view:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .map-layer { position: absolute; top: 0; bottom: 0; left: 50%; width: var(--map-w, 400px); margin-left: calc(var(--map-w, 400px) / -2); }
+      .map-tile { position: absolute; width: 256px; height: 256px; max-width: none; user-select: none; pointer-events: none; }
+      .map-pin {
+        position: absolute; width: 22px; height: 22px; margin: -22px 0 0 -11px;
+        background: #e5483d; border: 2px solid #fff; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+      }
+      .map-pin::after { content: ''; position: absolute; left: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: #fff; }
+      .map-name {
+        position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px);
+        padding: 2px 8px; border-radius: 6px; font-size: 0.74rem; font-weight: 600;
+        color: #1b1f23; background: rgba(255, 255, 255, 0.9);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .map-credit {
+        position: absolute; right: 1px; bottom: 1px; padding: 1px 6px; border-radius: 0 0 11px 6px;
+        font-size: 0.66rem; color: #1b1f23; background: rgba(255, 255, 255, 0.85); text-decoration: none;
+      }
+      .map-credit:hover { text-decoration: underline; }
+      /* No picture of the map (OpenStreetMap not reached, or its tiles no
+         longer kept): one quiet line with the link to the full map. */
+      .msg-map.map-none { font-size: 0.78rem; color: var(--muted); }
+      .map-open { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+      .msg-inline-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+      /* Answers scroll sideways where they must (code, tables, math, the
+         sources), with no bar showing. */
+      .msg-bubble, .msg-bubble *, .msg-reasoning-text, .sources-row { scrollbar-width: none; }
+      .msg-bubble::-webkit-scrollbar, .msg-bubble *::-webkit-scrollbar,
+      .msg-reasoning-text::-webkit-scrollbar, .sources-row::-webkit-scrollbar { display: none; }
+      .md a.cite:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+      /* Another device carried the answer on: "Continued on Laptop". */
+      .msg-note { margin-top: 3px; font-size: 0.7rem; color: var(--muted); }
+      /* While an answer runs: its devices and the memory each holds. */
+      .msg-run { margin-top: 3px; font-size: 0.7rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+      .msg-settings-link {
+        margin-top: 6px; padding: 0.3rem 0.75rem; border-radius: 6px;
+        font-size: 0.8rem; color: #fff; background: var(--accent); text-decoration: none;
+      }
+      .msg-settings-link:hover { filter: brightness(1.1); }
+      .msg-settings-link:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 
       .msg-actions {
         position: absolute; bottom: 2px;
         display: flex; flex-direction: row; gap: 3px;
         opacity: 0; pointer-events: none; transition: opacity 0.12s;
       }
-      .message:hover .msg-actions { opacity: 1; pointer-events: auto; }
+      .message:hover .msg-actions, .message:focus-within .msg-actions { opacity: 1; pointer-events: auto; }
       .message.msg-user      .msg-actions { right: 0; }
       .message.msg-assistant .msg-actions { left: 0; }
       .msg-action-btn {
-        all: unset; cursor: pointer;
+        all: unset; box-sizing: border-box; cursor: pointer;
         display: flex; align-items: center; justify-content: center;
-        width: 26px; height: 26px; border-radius: 6px;
-        border: 1px solid var(--border); background: var(--popup-bg);
-        transition: background 0.12s;
+        width: 26px; height: 26px; border-radius: 6px; color: var(--muted);
+        transition: background 0.12s, color 0.12s;
       }
-      .msg-action-btn:hover { background: var(--hover); }
-      .msg-action-btn img { width: 13px; height: 13px; filter: invert(50%); }
-      .msg-action-btn:hover img { filter: invert(75%); }
+      .msg-action-btn:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+      .msg-action-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; color: var(--text); }
+      .msg-action-btn .icon { width: 14px; height: 14px; }
+      .msg-action-btn.done { color: var(--accent); }
 
       .msg-edit-area { display: none; flex-direction: column; gap: 5px; margin-top: 5px; width: 100%; }
       .msg-edit-area.open { display: flex; }
@@ -171,44 +386,71 @@
 
       /* ── Input form ── */
       #message-form {
-        display: flex; flex-direction: row; align-items: flex-end; gap: 0.5rem;
-        padding: 0.5rem 1rem; background: var(--header-bg); border-top: 1px solid var(--border); position: relative;
+        display: flex; flex-direction: column; gap: 6px;
+        padding: 0.6rem 1rem 0.75rem; background: var(--chat-bg); position: relative;
       }
-      #attach-btn {
-        all: unset; cursor: pointer; box-sizing: border-box;
-        display: none; align-items: center; justify-content: center;
-        width: 34px; height: 34px; flex-shrink: 0; align-self: center;
-        border-radius: 50%; border: 1px solid var(--border); transition: background 0.15s;
+      #composer-status {
+        font-size: 0.78rem; line-height: 1.45; color: var(--text);
+        padding: 6px 10px; border-radius: 8px; white-space: pre-line;
+        background: color-mix(in srgb, var(--accent) 12%, var(--chat-bg));
+        border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
       }
-      #attach-btn.visible { display: flex; }
-      #attach-btn:hover { background: var(--hover); }
-      #attach-btn img { width: 18px; height: 18px; filter: invert(50%); }
-
-      #prompt-wrap { flex: 1; display: flex; flex-direction: column; gap: 4px; }
-      #attachment-preview { display: none; position: relative; width: fit-content; }
-      #attach-thumb { max-width: 90px; max-height: 65px; border-radius: 6px; border: 1px solid var(--border); }
-      #attach-remove {
-        position: absolute; top: -5px; right: -5px; all: unset; cursor: pointer;
-        display: flex; align-items: center; justify-content: center;
-        width: 15px; height: 15px; border-radius: 50%; background: var(--danger); color: #fff; font-size: 10px;
+      #composer-status[hidden] { display: none; }
+      /* Shown while the person reads further up and new words come below. */
+      #jump-btn {
+        position: absolute; left: 50%; top: -44px; transform: translateX(-50%); z-index: 2;
+        width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center;
+        color: var(--text); background: var(--header-bg); border: 1px solid var(--border);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
       }
+      #jump-btn[hidden] { display: none; }
+      #jump-btn:hover { background: var(--hover); }
+      #jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      #settings-link { text-decoration: none; }
+      #composer {
+        display: flex; flex-direction: column; gap: 6px;
+        padding: 8px 8px 6px; border-radius: 16px;
+        border: 1px solid var(--border); background: var(--input-bg);
+        transition: border-color 0.12s;
+      }
+      #composer:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); }
+      #attach-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px; max-height: 136px; overflow-y: auto; }
+      #attach-list[hidden] { display: none; }
+      #attach-list .file-chip { padding-right: 4px; background: var(--chat-bg); }
+      #attach-list .file-chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; flex-shrink: 0; }
+      .file-chip.reading { color: var(--muted); }
+      .file-chip.reading .file-chip-name::after { content: ' \00B7 reading'; }
+      .file-chip-remove {
+        all: unset; cursor: pointer; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 18px; height: 18px; border-radius: 50%; color: var(--muted);
+      }
+      .file-chip-remove:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+      .file-chip-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+      .file-chip-remove .icon { width: 12px; height: 12px; }
 
       #promptBox {
-        flex: 1; resize: none; padding: 0.5rem 0.75rem; border-radius: 8px;
-        border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
-        font-family: var(--font); font-size: 0.9rem; min-height: 2.4rem; max-height: 8rem; overflow-y: auto; line-height: 1.4;
+        resize: none; padding: 4px 6px; border: 0; background: transparent; color: var(--text);
+        font-family: var(--font); font-size: 0.92rem; min-height: 1.6rem; max-height: 10rem; overflow-y: auto; line-height: 1.45;
       }
-      #promptBox:focus-visible { outline: none; border-color: var(--accent); }
+      #promptBox:focus-visible { outline: none; }
       #promptBox::placeholder { color: var(--muted); }
+      #composer-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      #model-slot { display: flex; min-width: 0; }
+      .composer-spacer { flex: 1; }
 
       #send-btn {
-        all: unset; cursor: pointer;
+        all: unset; cursor: pointer; box-sizing: border-box;
         display: flex; align-items: center; justify-content: center;
-        width: 34px; height: 34px; flex-shrink: 0; align-self: center;
+        width: 32px; height: 32px; flex-shrink: 0;
         border-radius: 50%; background: var(--accent); transition: filter 0.15s;
       }
       #send-btn:hover { filter: brightness(1.1); }
+      #send-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       #send-btn.busy  { background: var(--border); }
+      /* Files still being read: the question goes once they are. */
+      #send-btn.waiting { opacity: 0.6; cursor: progress; }
       #send-btn img   { width: 18px; height: 18px; filter: brightness(0) invert(1); }
       #send-btn.busy img { filter: invert(50%); }
 
@@ -260,12 +502,117 @@
 
       /* ── Chat header ── */
       #chat-header {
-        display: flex; align-items: center; justify-content: flex-end;
+        display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem;
         padding: 0.4rem 1rem; background: var(--header-bg); border-bottom: 1px solid var(--border);
         min-height: 38px;
       }
+      /* An incognito chat says so, by the ghost button that started it. */
+      #incognito-note {
+        margin-right: auto; min-width: 0;
+        display: inline-flex; align-items: center; gap: 6px;
+        font-size: 0.78rem; color: var(--text);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      #incognito-note[hidden] { display: none; }
+      #incognito-btn[aria-pressed="true"],
+      #web-btn[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+      #web-btn[hidden], #incognito-btn[hidden], #mic-btn[hidden], #voice-btn[hidden] { display: none; }
+      /* The microphone while it listens: a ring that follows how loud the
+         person is, then a pulse while their words are written down. */
+      #mic-btn { position: relative; }
+      #mic-btn .mic-level {
+        position: absolute; inset: 3px; border-radius: 50%; pointer-events: none; opacity: 0;
+        background: color-mix(in srgb, var(--accent) 30%, transparent);
+        transform: scale(calc(0.7 + var(--level, 0) * 0.6)); transition: transform 0.08s linear, opacity 0.2s;
+      }
+      #mic-btn[aria-pressed="true"] { color: var(--accent); }
+      #mic-btn[aria-pressed="true"] .mic-level { opacity: 1; }
+      #mic-btn.writing .icon { animation: gen-pulse 1.2s ease-in-out infinite; }
+
+      /* Voice mode: a calm view over the chat. */
+      #chat-panel { position: relative; }
+      .voice-mode {
+        position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center;
+        padding: 18px 24px 26px; gap: 14px; color: var(--text);
+        background: color-mix(in srgb, var(--chat-bg) 97%, var(--accent));
+      }
+      .vm-top { align-self: stretch; display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted); }
+      .vm-title { font-weight: 600; color: var(--text); }
+      .vm-stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; min-height: 0; }
+      .vm-orb {
+        --size: 168px; width: var(--size); height: var(--size); border-radius: 50%; display: grid; place-items: center;
+        background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 55%, #fff), var(--accent) 60%, color-mix(in srgb, var(--accent) 70%, #000));
+        box-shadow: 0 0 calc(18px + var(--level, 0) * 70px) color-mix(in srgb, var(--accent) 45%, transparent);
+        transform: scale(calc(1 + var(--level, 0) * 0.22)); transition: background 0.4s, opacity 0.4s;
+      }
+      .vm-orb-core { width: 40%; height: 40%; border-radius: 50%; background: color-mix(in srgb, #fff 35%, transparent); filter: blur(8px); }
+      .voice-mode[data-state="thinking"] .vm-orb { animation: vm-breathe 2.4s ease-in-out infinite; opacity: 0.8; }
+      .voice-mode[data-state="muted"] .vm-orb, .voice-mode[data-state="setup"] .vm-orb, .voice-mode[data-state="starting"] .vm-orb { opacity: 0.45; filter: grayscale(0.6); }
+      .voice-mode[data-state="downloading"] .vm-orb { animation: vm-breathe 2.4s ease-in-out infinite; opacity: 0.6; }
+      .voice-mode[data-state="speaking"] .vm-orb { background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 35%, #fff), color-mix(in srgb, var(--accent) 80%, #7c5cff) 60%, color-mix(in srgb, var(--accent) 60%, #000)); }
+      @keyframes vm-breathe { 0%, 100% { transform: scale(0.94); } 50% { transform: scale(1.02); } }
+      .vm-state { font-size: 0.95rem; color: var(--muted); min-height: 1.4em; }
+      .vm-captions { width: 100%; max-width: 620px; min-height: 5.5em; text-align: center; display: flex; flex-direction: column; gap: 8px; }
+      .vm-heard { font-size: 0.86rem; color: var(--muted); }
+      .vm-heard:not(:empty)::before { content: 'You: '; font-weight: 600; }
+      .vm-said { font-size: 1rem; line-height: 1.5; max-height: 6em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+      .vm-setup { font-size: 0.9rem; line-height: 1.5; }
+      .vm-setup[hidden] { display: none; }
+      .vm-link { color: var(--accent); }
+      /* What voice mode needs, got right here: what it is and how big, one
+         button, then a bar with Cancel. */
+      .vm-setup { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+      .vm-packs { list-style: none; margin: 0; padding: 0; font-size: 0.8rem; color: var(--muted); }
+      .vm-get {
+        all: unset; cursor: pointer; padding: 8px 18px; border-radius: 999px; font-size: 0.9rem; font-weight: 600;
+        color: #fff; background: var(--accent);
+      }
+      .vm-get:hover { filter: brightness(1.1); }
+      .vm-get:focus-visible, .vm-cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .vm-progress { width: min(320px, 80%); height: 6px; accent-color: var(--accent); }
+      .vm-cancel {
+        all: unset; cursor: pointer; padding: 4px 14px; border-radius: 999px; font-size: 0.8rem;
+        color: var(--text); border: 1px solid var(--border);
+      }
+      .vm-cancel:hover { background: var(--hover); }
+      .vm-more { font-size: 0.74rem; color: var(--muted); }
+      .vm-problem { font-size: 0.8rem; color: #e5786d; }
+      .vm-controls { display: flex; gap: 12px; }
+      .vm-btn {
+        all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
+        padding: 9px 16px; border-radius: 999px; font-size: 0.85rem; border: 1px solid var(--border);
+        background: color-mix(in srgb, var(--text) 5%, var(--chat-bg));
+      }
+      .vm-btn:hover { background: var(--hover); }
+      .vm-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .vm-btn[disabled] { opacity: 0.45; cursor: default; }
+      .vm-btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+      .vm-btn.vm-end { background: var(--danger); border-color: var(--danger); color: #fff; }
+      @media (prefers-reduced-motion: reduce) {
+        .vm-orb { transform: none !important; animation: none !important; transition: opacity 0.4s; }
+        .vm-orb { box-shadow: 0 0 calc(18px + var(--level, 0) * 30px) color-mix(in srgb, var(--accent) 35%, transparent); }
+        #mic-btn .mic-level { transform: none; transition: opacity 0.2s; }
+        #mic-btn.writing .icon { animation: none; }
+      }
+
+      /* Pictures and audio made here, under their answer. */
+      .msg-media { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+      .msg-media.gone { font-size: 0.78rem; color: var(--muted); }
+      .msg-picture { display: block; max-width: min(100%, 420px); height: auto; border-radius: 12px; border: 1px solid var(--border); }
+      .msg-audio { display: block; width: 340px; max-width: 100%; }
+      .msg-media-bar { display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--muted); }
+      .msg-media-caption { margin-right: 4px; }
+      .msg-media-btn {
+        all: unset; cursor: pointer; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--border); color: var(--text);
+      }
+      .msg-media-btn:hover { background: var(--hover); }
+      .msg-media-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .msg-progress { display: block; width: 220px; max-width: 100%; height: 4px; margin-top: 8px; border-radius: 2px; background: var(--border); overflow: hidden; }
+      .msg-progress span { display: block; width: 0; height: 100%; background: var(--accent); transition: width 0.3s; }
+      .msg-inline-btn { all: unset; cursor: pointer; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+      .msg-action-btn.active { color: var(--accent); }
       #pdf-btn {
-        all: unset; cursor: pointer;
+        all: unset; cursor: pointer; flex-shrink: 0;
         display: flex; align-items: center; gap: 4px;
         padding: 4px 10px; border-radius: 6px; font-size: 0.78rem;
         color: var(--muted); border: 1px solid var(--border); transition: background 0.12s;
@@ -295,7 +642,10 @@
       @media print {
         @page { margin: 1.5cm 1.5cm 2cm; size: A4; }
         #sidebar, #message-form, .msg-actions, .msg-edit-area, #drop-overlay,
-        #chat-ctx-menu, .modal-overlay, #chat-header, .chat-footer { display: none !important; }
+        #chat-ctx-menu, .modal-overlay, #chat-header, .chat-footer,
+        .msg-reasoning, .msg-settings-link, .peersky-welcome { display: none !important; }
+        .sources-row { flex-wrap: wrap; overflow: visible; }
+        .source-card { border: 0; padding: 0; }
         html, body { overflow: visible; height: auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         #app { display: block; }
         #messages { display: block; overflow: visible; padding: 1rem; }
@@ -320,7 +670,7 @@
       <aside id="sidebar">
         <div id="sidebar-header">
           <span id="sidebar-title">AI Chat</span>
-          <button id="new-chat-btn" title="New chat"><img src="./assets/svg/plus.svg" alt="New chat" /></button>
+          <button type="button" id="new-chat-btn" class="icon-btn" title="New chat" aria-label="New chat"><span class="icon" style="--icon: url(./assets/svg/plus.svg)"></span></button>
         </div>
         <div id="history-search-wrap">
           <input id="history-search" type="search" placeholder="Search chats&#x2026;" autocomplete="off" />
@@ -333,31 +683,53 @@
 
       <section id="chat-panel">
         <div id="chat-header">
+          <span id="incognito-note" hidden><span class="icon" style="--icon: url(./assets/svg/ghost.svg)"></span>Incognito: this chat is not saved to memory</span>
+          <button type="button" id="incognito-btn" class="icon-btn" aria-pressed="false" aria-label="Incognito chat" title="Incognito: this chat is not saved to memory">
+            <span class="icon" style="--icon: url(./assets/svg/ghost.svg); width: 18px; height: 18px"></span>
+          </button>
           <button type="button" id="pdf-btn" title="Export to PDF">
             <img src="./assets/svg/filetype-pdf.svg" alt="" />Export PDF
           </button>
+          <a id="settings-link" class="icon-btn" href="peersky://settings/llm" target="_blank" rel="noopener" aria-label="AI settings" title="Open Settings &gt; AI / LLMs">
+            <span class="icon" style="--icon: url(./assets/svg/gear.svg); width: 17px; height: 17px"></span>
+          </a>
         </div>
         <div id="messages" aria-live="polite"></div>
         <form id="message-form" onsubmit="return false">
-          <input type="file" id="file-input" accept="image/*" style="display:none" />
-          <button type="button" id="attach-btn" title="Attach image">
-            <img src="./assets/svg/plus.svg" alt="Attach" />
+          <button type="button" id="jump-btn" aria-label="Jump to latest" title="Jump to latest" hidden>
+            <span class="icon" style="--icon: url(./assets/svg/arrow-down.svg); width: 16px; height: 16px"></span>
           </button>
-          <div id="prompt-wrap">
-            <div id="attachment-preview">
-              <img id="attach-thumb" alt="" />
-              <button type="button" id="attach-remove" title="Remove">&#x2715;</button>
+          <div id="composer-status" role="status" aria-live="polite" hidden></div>
+          <div id="composer">
+            <div id="attach-list" aria-label="Attached files" hidden></div>
+            <textarea id="promptBox" rows="1" placeholder="Search or chat&#x2026;" aria-label="Message"></textarea>
+            <div id="composer-bar">
+              <button type="button" id="attach-btn" class="icon-btn" aria-label="Attach files" title="Attach pictures, PDFs, text or Office files">
+                <span class="icon" style="--icon: url(./assets/svg/paperclip.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="web-btn" class="icon-btn" aria-pressed="true" aria-label="Search the web" title="Search the web: on" hidden>
+                <span class="icon" style="--icon: url(./assets/svg/globe.svg); width: 17px; height: 17px"></span>
+              </button>
+              <div id="model-slot"></div>
+              <span class="composer-spacer"></span>
+              <button type="button" id="mic-btn" class="icon-btn" aria-pressed="false" aria-label="Speak your message" title="Speak your message" hidden>
+                <span class="mic-level" aria-hidden="true"></span>
+                <span class="icon" style="--icon: url(./assets/svg/mic.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="voice-btn" class="icon-btn" aria-label="Voice mode" title="Voice mode: talk with AI Chat" hidden>
+                <span class="icon" style="--icon: url(./assets/svg/soundwave.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="send-btn" aria-label="Send" title="Send (Enter)">
+                <img id="send-icon" src="./assets/svg/arrow-up.svg" alt="" />
+              </button>
             </div>
-            <textarea id="promptBox" rows="1" placeholder="Message PeerSky AI&#x2026;"></textarea>
           </div>
-          <button type="button" id="send-btn" title="Send (Enter)">
-            <img id="send-icon" src="./assets/svg/arrow-up.svg" alt="Send" />
-          </button>
+          <input type="file" id="file-input" multiple hidden />
         </form>
       </section>
     </div>
 
-    <div id="drop-overlay">Drop image here</div>
+    <div id="drop-overlay">Drop files to attach</div>
 
     <div id="chat-ctx-menu" class="ctx-menu">
       <button id="ctx-pin">Pin</button>
@@ -388,6 +760,7 @@
     </div>
 
     <script type="module" src="./llm-chat.js"></script>
+    <script type="module" src="./app-welcome.js"></script>
     <div id="print-footer">Created by PeerSky AI &middot; peersky://ai-chat</div>
   </body>
 </html>

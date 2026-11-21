@@ -1,3 +1,23 @@
+import { liveMarkdown, renderMarkdown, splitThink } from './markdown.js';
+import { createModelMenu } from './model-menu.js';
+import {
+  MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES,
+  budgetFor, cleanName, fileNoteLines, messageContent, nameList, pictureSide, planFiles, textTokens, utf8Length
+} from './attachments.js';
+import { FileProblem, problemLines, readFile, shrinkPicture } from './files.js';
+import { JUMP_AFTER, followAfterScroll, phaseAfter, whenSent } from './queue.js';
+import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, stageNames, waitText } from './route.js';
+import { REPEAT_NOTE, repeatCut } from './repeat.js';
+import { Mic, Player, RATE, speechLang } from './voice.js';
+import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seconds } from './media.js';
+import { createVoiceMode } from './voice-mode.js';
+import { NEW_CHAT, Shelf, draftKey } from './chats.js';
+import { ANSWER_NOW, ASK_FIRST, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
+import {
+  WEB_RESERVE, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
+  stepText, webNote, webOn, webTitle, withSources
+} from './web.js';
+
 const SYSTEM_PROMPT =
   'You are PeerSky, the built-in assistant of the PeerSky Browser. ' +
   'PeerSky is a local-first, peer-to-peer browser created by P2P Labs. ' +
@@ -9,19 +29,60 @@ const APP_ID  = 'ai-chat';
 const LS_SID  = 'ai-chat-sid';
 const LS_MSGS = 'ai-chat-msgs-v1';
 const LS_PINS   = 'ai-chat-pinned';
+// The draft before drafts were kept per chat (chats.js draftKey).
 const LS_DRAFT  = 'ai-chat-draft';
 const LS_TITLES = 'ai-chat-titles';
+// An incognito chat's id starts with this: nothing keyed by it is saved.
+const INCOGNITO = 'incognito-';
+// AI Chat's own answers when it is asked for a picture or audio it cannot
+// make here. "Settings > AI / LLMs" in them is a link.
+const NO_GENERATOR = "This model writes text. It can't make pictures or audio. Get a picture or voice model in Settings > AI / LLMs.";
+const NO_VOICE = 'No voice yet. Get one in Settings > AI / LLMs, under Voice, and PeerSky reads answers aloud.';
+const NO_MUSIC = "PeerSky can't make music or songs. It can read text aloud with a voice from Settings > AI / LLMs.";
+const NOTHING_TO_READ = 'There is nothing to read aloud yet. Ask something first, or put the words after a colon: "read aloud: hello".';
+const OWN_REPLIES = new Set([NO_GENERATOR, NO_VOICE, NO_MUSIC]);
+// PeerSky's own words for a computer that cannot make pictures or speak
+// whatever models it has ("Making pictures needs macOS 26 or later. Update
+// macOS to use it."): AI Chat answers with them as they are.
+const CANNOT = /^(?:Making pictures needs macOS|Voice needs macOS|Pictures cannot be made on this kind of computer|Voice is not available on this kind of computer|This copy of PeerSky has no voice engine)[^\n]{0,120}$/;
+function cannotText(why) {
+  return typeof why === 'string' && CANNOT.test(why) ? why : '';
+}
+const SETTINGS_WORDS = 'Settings > AI / LLMs';
 
 let currentSessionId     = null;
 let memoryEnabled        = false;
 let visionSupported      = false;
-let pendingImage         = null;
-let isBusy               = false;
-let refocusPrompt        = false;
-let abortController      = null;
 let ctxTargetSession     = null;
-let activeInferSessionId = null;
-let activeInferMsgEl     = null;
+// The answer on its way: { sessionId, controller, msgEl, phase, reason }.
+// phase is waiting, thinking or writing (queue.js); reason says why it was
+// stopped: 'stop' (Stop) or 'restart' (a message came before it wrote).
+let run                  = null;
+// Messages sent while the answer was being written: the next answer is theirs.
+let queued               = [];
+// Files in the message box, read one at a time.
+let pending              = [];
+let reading              = Promise.resolve();
+let fileSeq              = 0;
+let problems             = [];
+let sending              = false;
+// An incognito chat: not saved, and memory is neither read nor written.
+let incognito            = false;
+// Web search, on unless turned off with the globe (web.js).
+let web                  = webOn();
+// What PeerSky said answers run on: undefined until it has answered.
+let modelInfo;
+let modelInfoAsked       = 0;
+let modelInfoShown       = 0;
+let modelInfoReady       = Promise.resolve();
+let statusTimer          = 0;
+// Site icons for sources, kept for this tab: a data: URL, or null for none.
+const icons              = new Map();
+// Voice mode, while it is open: it hears each answer as it comes.
+let voiceTap             = null;
+// What each chat not shown keeps: its files, draft, waiting messages, and
+// its messages while its answer is on its way (chats.js).
+const shelf              = new Shelf();
 
 const messagesEl    = document.getElementById('messages');
 const promptBox     = document.getElementById('promptBox');
@@ -31,21 +92,37 @@ const newChatBtn    = document.getElementById('new-chat-btn');
 const historyList   = document.getElementById('history-list');
 const attachBtn     = document.getElementById('attach-btn');
 const fileInput     = document.getElementById('file-input');
-const attachPreview = document.getElementById('attachment-preview');
-const attachThumb   = document.getElementById('attach-thumb');
-const attachRemove  = document.getElementById('attach-remove');
+const attachList    = document.getElementById('attach-list');
+const statusEl      = document.getElementById('composer-status');
 const dropOverlay   = document.getElementById('drop-overlay');
 const ctxMenu       = document.getElementById('chat-ctx-menu');
 const renameModal   = document.getElementById('rename-modal');
 const deleteModal   = document.getElementById('delete-modal');
+const incognitoBtn  = document.getElementById('incognito-btn');
+const incognitoNote = document.getElementById('incognito-note');
+const webBtn        = document.getElementById('web-btn');
+const micBtn        = document.getElementById('mic-btn');
+const voiceBtn      = document.getElementById('voice-btn');
+
+// The model menu at the bottom left of the message box (model-menu.js).
+const modelMenu = createModelMenu({
+  appId: APP_ID,
+  mount: document.getElementById('model-slot'),
+  onChange: () => { modelInfoReady = refreshModelInfo(); },
+  onNotice: (text) => say(text, { long: true }),
+  onList: () => updateWelcome()
+});
 
 function genSessionId() { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
 function getPinned()    { try { return new Set(JSON.parse(localStorage.getItem(LS_PINS) || '[]')); } catch { return new Set(); } }
 function savePinned(s)  { try { localStorage.setItem(LS_PINS, JSON.stringify([...s])); } catch {} }
 function getTitles()       { try { return JSON.parse(localStorage.getItem(LS_TITLES) || '{}'); } catch { return {}; } }
 function saveTitle(sid, t) { try { const m = getTitles(); m[sid] = t; localStorage.setItem(LS_TITLES, JSON.stringify(m)); } catch {} }
+function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
 
 (async function init() {
+  // Asked first and waited on last: the engine may still be starting.
+  modelInfoReady = refreshModelInfo();
   try { memoryEnabled = window.llmMemory ? await window.llmMemory.isEnabled() : false; }
   catch { memoryEnabled = false; }
 
@@ -55,39 +132,206 @@ function saveTitle(sid, t) { try { const m = getTitles(); m[sid] = t; localStora
   if (lsSaved.length && savedSid) {
     currentSessionId = savedSid;
     showWelcome(false);
-    for (const m of lsSaved) addMessage(m.role, m.content, false);
+    for (const m of lsSaved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
     highlightActiveSession(savedSid);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    toBottom();
   } else if (savedSid && memoryEnabled && window.llmMemory) {
     try {
       const entries = await window.llmMemory.list({ sessionId: savedSid });
       if (entries.length) {
         currentSessionId = savedSid;
         showWelcome(false);
-        for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false); }
+        for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); }
         highlightActiveSession(savedSid);
-        messagesEl.scrollTop = messagesEl.scrollHeight;
+        toBottom();
         saveMsgsToLS();
       }
     } catch { /* fall through */ }
   }
 
   if (!currentSessionId) startNewSession();
+  // This chat's draft; one kept before drafts were per chat goes to it.
+  try {
+    const old = localStorage.getItem(LS_DRAFT);
+    if (old !== null) {
+      if (!localStorage.getItem(draftKey(currentSessionId))) saveDraft(currentSessionId, old);
+      localStorage.removeItem(LS_DRAFT);
+    }
+  } catch {}
+  showDraft(loadDraft(currentSessionId));
+  updateSendButton();
 
   await loadSidebar();
-  await detectVision();
-  try { const d = localStorage.getItem(LS_DRAFT); if (d) { promptBox.value = d; autoResize(); } } catch {}
+  await modelInfoReady;
 })();
 
 function saveMsgsToLS() {
+  // An incognito chat is kept nowhere.
+  if (isIncognito(currentSessionId)) return;
   try {
-    const msgs = [...messagesEl.querySelectorAll('.message')].map(m => ({
-      role: m.dataset.role,
-      content: m.querySelector('.msg-bubble').textContent
-    }));
+    const msgs = [...messagesEl.querySelectorAll('.message')].map(messageRecord);
     if (currentSessionId) localStorage.setItem(`${LS_MSGS}-${currentSessionId}`, JSON.stringify(msgs));
     localStorage.setItem(LS_SID, currentSessionId);
   } catch {}
+}
+
+// What a message says, as written: an answer shows rendered, so its text
+// on the page is not the markdown it came as.
+function bubbleText(bubble) {
+  return typeof bubble?._raw === 'string' ? bubble._raw : (bubble?.textContent || '');
+}
+
+// Errors, Cancelled and No answer are PeerSky's own words, shown as they are.
+function isNotice(text) {
+  return /^(⚠️? |✕ )/.test(text);
+}
+
+// A bubble's text: an answer is drawn from its markdown, everything else is
+// plain text. The markdown never becomes HTML (markdown.js).
+// live: the answer is still coming, so markers it has not closed yet are
+// closed or left out for now (markdown.js liveMarkdown).
+function setBubble(bubble, text, markdown = false, live = false) {
+  bubble._raw = text;
+  if (OWN_REPLIES.has(text)) { showNoGenerator(bubble, text); return; }
+  const md = markdown && !isNotice(text);
+  bubble.classList.toggle('md', md);
+  if (!md) {
+    bubble.textContent = text;
+    showSources(bubble, []);
+    return;
+  }
+  // An answer from the web keeps its sources at its end (web.js): they show
+  // under it, and its [1], [2] link to them.
+  const { answer, sources } = splitSources(text);
+  bubble.replaceChildren(renderMarkdown(live ? liveMarkdown(answer) : answer, document, { onCopy: safeCopy }));
+  linkCitations(bubble, sources, document);
+  showSources(bubble, sources);
+}
+
+// The sources above an answer, drawn again only when they change. A bubble
+// not yet in its message keeps them until it is (addMessage).
+function showSources(bubble, sources) {
+  const key = sources.map(s => s.n + ' ' + s.url).join('\n');
+  bubble._sources = sources;
+  const msg = bubble.parentElement;
+  if (!msg) return;
+  let list = msg.querySelector('.msg-sources');
+  if (list && list._key === key) return;
+  list?.remove();
+  if (!sources.length) return;
+  list = sourcesList(sources, document);
+  list._key = key;
+  // Above the answer and its reasoning, as the pages are read.
+  (msg.querySelector('.msg-reasoning') || bubble).before(list);
+  requestIcons(list);
+}
+
+// Each source's site icon, from PeerSky, in place of its letter. Asked for
+// only while web search is on; icons already here show either way.
+function requestIcons(list) {
+  const hosts = sourceHosts(list);
+  showIcons(list, Object.fromEntries(hosts.filter(h => icons.get(h)).map(h => [h, icons.get(h)])), document);
+  const missing = hosts.filter(h => !icons.has(h));
+  if (!missing.length || !web || typeof window._llmBridge?.webIcons !== 'function') return;
+  Promise.resolve(window._llmBridge.webIcons(missing)).then((got) => {
+    for (const h of missing) icons.set(h, isIconUrl(got?.[h]) ? got[h] : null);
+    showIcons(list, got, document);
+  }, () => {});
+}
+
+// A small map above an answer to a question about a place (web.js mapView).
+function showMap(msgEl, map) {
+  const view = mapView(map, document);
+  if (!view) return false;
+  msgEl.querySelector('.msg-map')?.remove();
+  (msgEl.querySelector('.msg-sources') || msgEl.querySelector('.msg-reasoning') || msgEl.querySelector('.msg-bubble')).before(view);
+  return true;
+}
+
+// An answer's map stays with it: the place and its link in the chat's
+// record, the tiles in the page's own database on this computer (media.js),
+// so a chat opened again shows its maps without asking OpenStreetMap again.
+// An incognito chat keeps none.
+async function keepMap(msgEl, map, sessionId) {
+  const rec = mapRecord({ name: map.name || map.place, link: map.link });
+  if (!rec) return;
+  msgEl._map = rec;
+  if (map.failed || isIncognito(sessionId)) return;
+  const id = mediaId();
+  const bytes = new TextEncoder().encode(JSON.stringify(map));
+  if (await putMedia({ id, kind: 'map' }, bytes, 'application/json').catch(() => false)) rec.id = id;
+}
+
+// The map of an answer drawn from the chat's record: its tiles when this
+// computer still has them, else the link to the full map.
+async function showKeptMap(msgEl, value) {
+  const rec = mapRecord(value);
+  if (!rec) return;
+  msgEl._map = rec;
+  let map = null;
+  if (rec.id) {
+    try { map = JSON.parse(await (await getMedia(rec.id))?.blob?.text() || 'null'); } catch {}
+  }
+  if (!map || !showMap(msgEl, map)) showMap(msgEl, { ...rec, failed: 'gone' });
+}
+
+// The answer to an ask for a picture or audio that no model here can make,
+// with Settings > AI / LLMs as a link.
+function showNoGenerator(bubble, text = NO_GENERATOR) {
+  bubble.classList.remove('md');
+  const [before, after] = text.split(SETTINGS_WORDS);
+  const a = document.createElement('a');
+  a.className = 'msg-inline-link';
+  a.href = 'peersky://settings/llm';
+  a.textContent = SETTINGS_WORDS;
+  bubble.replaceChildren(document.createTextNode(before), a, document.createTextNode(after));
+  showSources(bubble, []);
+}
+
+// A short note above an answer the web could not help with.
+function setWebNote(msgEl, reason) {
+  msgEl._webNote = reason || null;
+  let note = msgEl.querySelector('.web-note');
+  const text = webNote(reason);
+  if (!text) { note?.remove(); return; }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'web-note';
+    // At the top, under the label.
+    msgEl.querySelector('.msg-role').after(note);
+  }
+  note.textContent = text;
+}
+
+// A message as localStorage keeps it: an answer keeps where it ran, a
+// question the names of its files (their contents stay in this tab only).
+function messageRecord(m) {
+  const bubble = m.querySelector('.msg-bubble');
+  const rec = { role: m.dataset.role, content: bubbleText(bubble) };
+  // An answer still on its way: what is written so far, marked stopped, so
+  // a page closed or refreshed now shows that and not a warning. When it
+  // ends it is saved again as it ended.
+  if (run && run.msgEl === m) {
+    rec.content = typeof bubble?._raw === 'string' ? bubble._raw : '';
+    rec.stopped = 'stop';
+  }
+  if (m._route) rec.route = m._route;
+  if (m._webNote) rec.web = m._webNote;
+  if (m._attached?.length) rec.files = m._attached.map(f => ({ name: f.name, kind: f.kind }));
+  // A picture or audio file it carries (kept in media.js, on this computer),
+  // and an answer stopped for repeating itself.
+  if (m._media) rec.media = m._media;
+  if (m._stopped) rec.stopped = m._stopped;
+  if (m._map) rec.map = m._map;
+  // What the model did not see of its files, said under it.
+  if (m._filesNote) rec.filesNote = m._filesNote;
+  return rec;
+}
+
+// File names as memory keeps them with a question.
+function filesOf(meta) {
+  const names = Array.isArray(meta?.files) ? meta.files : [];
+  return names.filter(n => typeof n === 'string').slice(0, 50).map(name => ({ name, kind: 'file' }));
 }
 
 function loadMsgsFromLS(sid) {
@@ -100,43 +344,255 @@ function loadMsgsFromLS(sid) {
   } catch { return []; }
 }
 
-async function detectVision() {
-  try {
-    if (!window._llmBridge) return;
-    const info = await window._llmBridge.modelInfo();
-    visionSupported = !!info?.vision;
-  } catch { visionSupported = false; }
-  attachBtn.classList.toggle('visible', visionSupported);
+// The model picked in the menu, as PeerSky's own pages ask with it. Another
+// server than the built-in engine always answers with its own.
+function modelArgs() {
+  return modelMenu.builtin ? { model: modelMenu.value } : undefined;
 }
 
-function startNewSession() {
-  currentSessionId = genSessionId();
-  try { localStorage.setItem(LS_SID, currentSessionId); localStorage.removeItem(LS_MSGS); } catch {}
+// Which model answers and where it runs, for the new-chat screen, the
+// Thinking line and which files go. Older PeerSky builds answer { model,
+// vision }; newer ones add the route on the built-in engine.
+async function refreshModelInfo() {
+  const asked = ++modelInfoAsked;
+  let info = null;
+  try { info = window._llmBridge ? await window._llmBridge.modelInfo(modelArgs()) : null; }
+  catch { info = null; }
+  // Focus can ask again before a slow answer comes: an older answer never
+  // replaces a newer one.
+  if (asked < modelInfoShown) return;
+  modelInfoShown = asked;
+  modelInfo = info && typeof info === 'object' ? info : null;
+  visionSupported = !!modelInfo?.vision;
+  updateWelcome();
+}
+
+// Whether a question may go to another device: where the route goes, or
+// with Automatic, where the models it may pick are.
+function mayLeave(route, info = modelInfo) {
+  return leavesComputer(route) || (!!route?.model && info?.elsewhere === true);
+}
+
+function setIncognito(on) {
+  incognito = on;
+  incognitoBtn.setAttribute('aria-pressed', String(on));
+  incognitoBtn.title = on ? 'Leave incognito' : 'Incognito: this chat is not saved to memory';
+  incognitoBtn.setAttribute('aria-label', on ? 'Leave incognito' : 'Incognito chat');
+  incognitoNote.hidden = !on;
+  updatePlaceholder();
+}
+
+function updatePlaceholder() {
+  const words = web ? 'Search or chat' : 'Message PeerSky AI';
+  promptBox.placeholder = incognito ? `${words}, incognito…` : `${words}…`;
+}
+
+// The globe: web search on or off, remembered on this computer.
+function setWeb(on) {
+  web = on;
+  saveWeb(on);
+  webBtn.setAttribute('aria-pressed', String(on));
+  // With the VPN line: DuckDuckGo and the sites see the IP address.
+  webBtn.title = webTitle(on);
+  updatePlaceholder();
+  updateWelcome();
+}
+
+// A chat's draft, kept on this computer; an incognito chat's only while
+// the page is open (on the shelf).
+function loadDraft(sid) {
+  if (!sid || isIncognito(sid)) return '';
+  try { return localStorage.getItem(draftKey(sid)) || ''; } catch { return ''; }
+}
+
+function saveDraft(sid, text) {
+  if (!sid || isIncognito(sid)) return;
+  try {
+    if (text) localStorage.setItem(draftKey(sid), text);
+    else localStorage.removeItem(draftKey(sid));
+  } catch {}
+}
+
+function showDraft(text) {
+  promptBox.value = text || '';
+  autoResize();
+  updateSendButton();
+}
+
+// The list follows new words down only while the person is at its bottom.
+// Scrolling up to read lets go of it (however little: the answer growing
+// under a small scroll must not pull the view back), and scrolling back to
+// the bottom, sending a message or Jump to latest takes hold again.
+let follow = true;
+let lastTop = 0;
+const jumpBtn = document.getElementById('jump-btn');
+
+function bottomGap() {
+  return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+}
+
+function showJump() {
+  if (jumpBtn) jumpBtn.hidden = follow || bottomGap() < JUMP_AFTER;
+}
+
+function followDown() {
+  if (follow) messagesEl.scrollTop = messagesEl.scrollHeight;
+  else showJump();
+}
+
+function toBottom() {
+  follow = true;
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  showJump();
+}
+
+messagesEl.addEventListener('scroll', () => {
+  const top = messagesEl.scrollTop;
+  follow = followAfterScroll(follow, { top, lastTop, gap: bottomGap() });
+  lastTop = top;
+  showJump();
+}, { passive: true });
+jumpBtn?.addEventListener('click', toBottom);
+
+// The chat shown now goes on the shelf: its files, its draft, and while
+// its answer is on its way or messages wait for one, its messages as they
+// are. Nothing of it stays on the page for the next chat.
+function leaveChat() {
+  const sid = currentSessionId;
+  if (!sid) return;
+  const els = [...messagesEl.querySelectorAll('.message')];
+  // An empty new chat is not in the list to come back to: its files and
+  // draft wait for the next new chat.
+  if (!els.length && !isIncognito(sid)) {
+    shelf.keep(NEW_CHAT, { files: moveFiles(pending, NEW_CHAT), draft: promptBox.value });
+    saveDraft(NEW_CHAT, promptBox.value);
+    saveDraft(sid, '');
+    pending = [];
+    drawChips();
+    return;
+  }
+  const busy = (run && run.sessionId === sid) || queued.some(m => els.includes(m));
+  shelf.keep(sid, { files: pending, draft: promptBox.value, els: busy ? els : null });
+  saveDraft(sid, promptBox.value);
+  pending = [];
+  drawChips();
+}
+
+// Files going to another chat's box are read for that chat (readEntry).
+function moveFiles(list, sid) {
+  for (const f of list) f.sid = sid;
+  return list;
+}
+
+// The chat now shown takes its things off the shelf. Messages that waited
+// for an answer while it was elsewhere get one now.
+function enterChat(sid) {
+  const kept = shelf.take(sid);
+  pending = kept.files;
+  drawChips();
+  showDraft(kept.draft || loadDraft(sid));
+  if (kept.queued.length && !run) {
+    queued = kept.queued;
+    runInference();
+  } else if (kept.queued.length) {
+    shelf.keep(sid, { queued: kept.queued });
+  }
+  updateSendButton();
+}
+
+function startNewSession({ incognito: on = false } = {}) {
+  const left = currentSessionId;
+  const empty = !messagesEl.querySelector('.message');
+  // An incognito chat is gone once left, with any answer it was getting.
+  if (isIncognito(left) && run && run.sessionId === left) stopAnswer();
+  // A new chat started from an empty one takes its files and draft along;
+  // any other chat keeps its own. One started from another chat gets what
+  // an empty new chat left waiting (leaveChat).
+  let carry = empty ? { files: pending, draft: promptBox.value } : null;
+  if (!empty) {
+    leaveChat();
+    if (!on) {
+      const waiting = shelf.take(NEW_CHAT);
+      const draft = waiting.draft || loadDraft(NEW_CHAT);
+      saveDraft(NEW_CHAT, '');
+      if (waiting.files.length || draft) carry = { files: waiting.files, draft };
+    }
+  }
+  if (isIncognito(left)) shelf.drop(left);
+  else if (empty && left) saveDraft(left, '');
+  setIncognito(on);
+  currentSessionId = (on ? INCOGNITO : '') + genSessionId();
+  if (!on) {
+    try { localStorage.setItem(LS_SID, currentSessionId); localStorage.removeItem(LS_MSGS); } catch {}
+  }
   messagesEl.innerHTML = '';
-  clearAttachment();
+  pending = carry ? moveFiles(carry.files, currentSessionId) : [];
+  drawChips();
+  showDraft(carry ? carry.draft : '');
+  if (carry) saveDraft(currentSessionId, carry.draft);
   showWelcome(true);
   highlightActiveSession(null);
 }
 
+// A new chat: four things to ask, picked at random, and where chats go.
 function showWelcome(show) {
   let w = document.getElementById('welcome');
   if (show && !w) {
     w = document.createElement('div');
     w.id = 'welcome';
     const h = document.createElement('h2');
-    h.textContent = '\uD83E\uDD16 PeerSky AI';
-    const p1 = document.createElement('p');
-    p1.textContent = 'A local AI chat powered by your own model. Prompts stay on your device.';
-    const p2 = document.createElement('p');
-    const a  = document.createElement('a');
-    a.href = 'peersky://settings/llm';
-    a.textContent = 'Settings \u2192 AI / LLMs';
-    p2.append('Enable LLM in ', a);
-    w.append(h, p1, p2);
+    h.id = 'welcome-title';
+    const grid = document.createElement('div');
+    grid.className = 'start-grid';
+    for (const s of pickSuggestions(4)) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'start-card';
+      const title = document.createElement('span');
+      title.className = 'start-card-title';
+      title.textContent = s.title;
+      const prompt = document.createElement('span');
+      prompt.className = 'start-card-prompt';
+      prompt.textContent = s.prompt;
+      card.append(title, prompt);
+      card.addEventListener('click', () => send(s.prompt));
+      grid.appendChild(card);
+    }
+    const p = document.createElement('p');
+    p.id = 'welcome-trust';
+    p.className = 'start-trust';
+    w.append(h, grid, p);
     messagesEl.appendChild(w);
+    updateWelcome();
   } else if (!show && w) {
     w.remove();
   }
+}
+
+// Where chats go, in the new-chat screen's words. The public mesh is named
+// when a question may go there.
+function updateWelcome() {
+  const h = document.getElementById('welcome-title');
+  if (h) h.textContent = incognito ? 'Incognito chat' : web && searchAvailable() ? 'Search or chat' : 'Ask anything';
+  const p = document.getElementById('welcome-trust');
+  if (!p) return;
+  const route = cleanRoute(modelInfo?.route);
+  const publicMesh = !!route?.public || modelMenu.entries.some(e => e.where === 'the public mesh');
+  p.textContent = trustLine({ builtin: modelMenu.builtin, publicMesh, incognito, web: web && searchAvailable() });
+}
+
+// Web search needs a PeerSky that has it.
+function searchAvailable() {
+  return typeof window._llmBridge?.searchStream === 'function';
+}
+
+// A short line above the message box: files that could not be attached, a
+// model that is gone. It goes after a while.
+function say(text, { long = false } = {}) {
+  clearTimeout(statusTimer);
+  statusEl.textContent = text || '';
+  statusEl.hidden = !text;
+  if (text) statusTimer = setTimeout(() => { statusEl.hidden = true; }, long ? 14000 : 7000);
 }
 
 async function loadSidebar() {
@@ -213,48 +669,53 @@ function highlightActiveSession(sid) {
   }
 }
 
+// A chat from the sidebar: as it was left when it is on the shelf (its
+// answer still on its way, or messages waiting), else from this computer's
+// copy, else from memory. Its files and draft come back with it.
 async function loadSession(sessionId) {
-  const lsSaved = loadMsgsFromLS(sessionId);
-  if (lsSaved.length) {
-    currentSessionId = sessionId;
-    try { localStorage.setItem(LS_SID, sessionId); } catch {}
-    messagesEl.innerHTML = '';
-    showWelcome(false);
-    for (const m of lsSaved) addMessage(m.role, m.content, false);
-    if (isBusy && activeInferSessionId === sessionId && activeInferMsgEl) {
-      messagesEl.appendChild(activeInferMsgEl);
+  if (sessionId === currentSessionId) return;
+  let draw = null;
+  let fromMemory = false;
+  const kept = shelf.peek(sessionId)?.els;
+  if (kept) {
+    draw = () => messagesEl.replaceChildren(...kept);
+  } else {
+    const lsSaved = loadMsgsFromLS(sessionId);
+    if (lsSaved.length) {
+      draw = () => {
+        messagesEl.innerHTML = '';
+        for (const m of lsSaved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
+      };
+    } else {
+      if (!window.llmMemory) return;
+      let entries;
+      try { entries = await window.llmMemory.list({ sessionId }); }
+      catch { return; }
+      if (!entries?.length || sessionId === currentSessionId) return;
+      fromMemory = true;
+      draw = () => {
+        messagesEl.innerHTML = '';
+        for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); }
+      };
     }
-    highlightActiveSession(sessionId);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-    return;
   }
-  if (!window.llmMemory) return;
-  let entries;
-  try { entries = await window.llmMemory.list({ sessionId }); }
-  catch { return; }
-  if (!entries?.length) {
-    if (isBusy && activeInferSessionId === sessionId && activeInferMsgEl) {
-      currentSessionId = sessionId;
-      try { localStorage.setItem(LS_SID, sessionId); } catch {}
-      messagesEl.innerHTML = '';
-      showWelcome(false);
-      messagesEl.appendChild(activeInferMsgEl);
-      highlightActiveSession(sessionId);
-      messagesEl.scrollTop = messagesEl.scrollHeight;
-    }
-    return;
+  // Leaving an incognito chat drops it, with any answer it was getting.
+  const left = currentSessionId;
+  if (incognito) {
+    if (run && isIncognito(run.sessionId)) stopAnswer();
+    setIncognito(false);
+    shelf.drop(left);
+  } else {
+    leaveChat();
   }
   currentSessionId = sessionId;
   try { localStorage.setItem(LS_SID, sessionId); } catch {}
-  messagesEl.innerHTML = '';
   showWelcome(false);
-  for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false); }
-  if (isBusy && activeInferSessionId === sessionId && activeInferMsgEl) {
-    messagesEl.appendChild(activeInferMsgEl);
-  }
+  draw();
+  enterChat(sessionId);
   highlightActiveSession(sessionId);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
-  saveMsgsToLS();
+  toBottom();
+  if (fromMemory) saveMsgsToLS();
 }
 
 function openCtxMenu(e, sessionId, isPinned) {
@@ -324,6 +785,8 @@ document.getElementById('delete-confirm').addEventListener('click', async () => 
   deleteModal.classList.remove('open');
   if (!ctxTargetSession || !window.llmMemory) return;
   try { await window.llmMemory.clear({ sessionId: ctxTargetSession }); } catch {}
+  shelf.drop(ctxTargetSession);
+  saveDraft(ctxTargetSession, '');
   if (ctxTargetSession === currentSessionId) {
     try { localStorage.removeItem(LS_MSGS); } catch {}
     startNewSession();
@@ -332,10 +795,194 @@ document.getElementById('delete-confirm').addEventListener('click', async () => 
   loadSidebar();
 });
 
-newChatBtn.addEventListener('click', () => { startNewSession(); loadSidebar(); });
+newChatBtn.addEventListener('click', () => { startNewSession(); loadSidebar(); promptBox.focus(); });
+
+// The globe: web search on or off. Hidden in a PeerSky without it.
+webBtn.hidden = !searchAvailable();
+// The microphone and voice mode, in a PeerSky with voice.
+micBtn.hidden = !window._llmBridge?.voice;
+voiceBtn.hidden = !window._llmBridge?.voice;
+setWeb(web);
+webBtn.addEventListener('click', () => setWeb(!web));
+
+// --- The microphone: speak a message, then edit and send it ---
+//
+// Click to listen, click again (or stop talking) to have it written into
+// the message box. It asks for the microphone once, through PeerSky's
+// usual prompt. Voice detection and speech to text run in PeerSky, on this
+// computer (src/llm/voice).
+let dictation = null;
+// Voice detection gets the microphone this often.
+const DICTATE_FEED = Math.round(RATE * 0.25);
+// Quiet this long after talking stops it; nothing said for this long too.
+const DICTATE_QUIET = 1200;
+const DICTATE_NOTHING = 8000;
+
+function setMicState(listening, writing = false) {
+  micBtn.setAttribute('aria-pressed', String(listening));
+  micBtn.classList.toggle('writing', writing);
+  micBtn.title = writing ? 'Writing down what you said…' : listening ? 'Stop and write it down' : 'Speak your message';
+  micBtn.setAttribute('aria-label', micBtn.title);
+  if (!listening) micBtn.style.setProperty('--level', '0');
+}
+
+function voiceError(err) {
+  return errorText(err);
+}
+
+async function startDictation() {
+  const voice = voiceBridge();
+  if (!voice || dictation) return;
+  let status = null;
+  try { status = await voice.status(); } catch {}
+  // This computer cannot do voice at all: PeerSky's own words for why.
+  if (!status?.available) { say(cannotText(status?.message) || 'Voice is not available in this PeerSky.', { long: true }); return; }
+  if (!status.packs.some(p => p.kind === 'stt' && p.installed)) {
+    say('No speech to text model yet. Get one in Settings > AI / LLMs, under Voice.', { long: true });
+    return;
+  }
+  const vad = status.packs.some(p => p.id === 'silero-vad' && p.installed);
+  // Speech to text loads its model while the person talks (voice-mode.js).
+  Promise.resolve(voice.transcribe({ pcm: new Int16Array(RATE / 2).buffer, language: 'en' })).catch(() => {});
+  const d = { chunks: [], samples: 0, batch: [], batchLength: 0, session: null, heard: false, quietSince: 0, started: Date.now(), feeding: Promise.resolve(), done: false, chat: currentSessionId };
+  dictation = d;
+  setMicState(true);
+  const check = (speaking) => {
+    const now = Date.now();
+    if (speaking) { d.heard = true; d.quietSince = 0; return; }
+    if (d.heard) {
+      if (!d.quietSince) d.quietSince = now;
+      if (now - d.quietSince > DICTATE_QUIET) finishDictation();
+    } else if (now - d.started > DICTATE_NOTHING) finishDictation();
+  };
+  d.mic = new Mic({
+    onLevel: (level) => {
+      micBtn.style.setProperty('--level', level.toFixed(2));
+      // Without voice detection, loudness says when someone talks.
+      if (!vad && !d.done) check(level > 0.45);
+    },
+    onChunk: (pcm) => {
+      if (d.done) return;
+      d.chunks.push(pcm);
+      d.samples += pcm.length;
+      if (d.samples > 110 * RATE) { finishDictation(); return; }
+      if (!d.session) return;
+      d.batch.push(pcm);
+      d.batchLength += pcm.length;
+      if (d.batchLength < DICTATE_FEED) return;
+      const all = new Int16Array(d.batchLength);
+      let at = 0;
+      for (const b of d.batch) { all.set(b, at); at += b.length; }
+      d.batch = [];
+      d.batchLength = 0;
+      const id = d.session;
+      d.feeding = d.feeding.then(async () => {
+        if (d.done) return;
+        try { check(!!(await voice.listenFeed(id, all.buffer)).speaking); } catch {}
+      });
+    }
+  });
+  try {
+    await d.mic.start();
+  } catch (err) {
+    dictation = null;
+    setMicState(false);
+    say(err?.name === 'NotAllowedError' ? 'AI Chat may not use the microphone. Allow it in the site panel by the address bar.' : 'Could not use the microphone: ' + voiceError(err), { long: true });
+    return;
+  }
+  if (vad) {
+    try { d.session = (await voice.listenStart({ minSilence: 0.8 })).id; } catch {}
+  }
+}
+
+async function finishDictation() {
+  const d = dictation;
+  if (!d || d.done) return;
+  d.done = true;
+  d.mic?.stop();
+  const voice = voiceBridge();
+  if (d.session) Promise.resolve(voice.listenStop(d.session)).catch(() => {});
+  if (!d.heard || d.samples < RATE * 0.3) {
+    dictation = null;
+    setMicState(false);
+    say('Did not hear anything.');
+    return;
+  }
+  const all = new Int16Array(d.samples);
+  let at = 0;
+  for (const c of d.chunks) { all.set(c, at); at += c.length; }
+  setMicState(false, true);
+  try {
+    const result = await voice.transcribe({ pcm: all.buffer, language: 'auto' });
+    const words = String(result?.text || '').trim();
+    const join = (before) => before && !/\s$/.test(before) ? before + ' ' + words : before + words;
+    if (words && d.chat !== currentSessionId) {
+      // The person went to another chat meanwhile: the words go to the
+      // draft of the chat they were said in.
+      const draft = join(shelf.peek(d.chat)?.draft ?? loadDraft(d.chat));
+      shelf.keep(d.chat, { draft });
+      saveDraft(d.chat, draft);
+    } else if (words) {
+      promptBox.value = join(promptBox.value);
+      autoResize();
+      updateSendButton();
+      saveDraft(currentSessionId, promptBox.value);
+      promptBox.focus();
+      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
+    } else {
+      say('Did not catch any words.');
+    }
+  } catch (err) {
+    say(voiceError(err), { long: true });
+  } finally {
+    dictation = null;
+    setMicState(false);
+  }
+}
+
+micBtn.addEventListener('click', () => { if (dictation) finishDictation(); else startDictation(); });
+
+// Resolves once no answer is on its way in this tab.
+function whenIdle() {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const check = () => { if (!run || Date.now() - started > 5000) resolve(); else setTimeout(check, 50); };
+    check();
+  });
+}
+
+// Voice mode (voice-mode.js): over the chat, with its questions and
+// answers in the chat as typed ones are.
+const voiceMode = createVoiceMode({
+  root: document.getElementById('chat-panel'),
+  voice: voiceBridge,
+  send: (text) => send(text),
+  stopAnswer: () => stopAnswer(),
+  whenIdle,
+  setTap: (tap) => { voiceTap = tap; },
+  say
+});
+voiceBtn.addEventListener('click', () => {
+  if (dictation) finishDictation();
+  readingAloud?.stop();
+  voiceMode.show();
+});
+
+// The ghost button: a chat that is not saved, and back. It shows only in a
+// new, empty chat: a chat with messages is kept, or not, as it began.
+function updateGhost() {
+  incognitoBtn.hidden = !!messagesEl.querySelector('.message');
+}
+new MutationObserver(updateGhost).observe(messagesEl, { childList: true });
+updateGhost();
+incognitoBtn.addEventListener('click', () => {
+  startNewSession({ incognito: !incognito });
+  loadSidebar();
+  promptBox.focus();
+});
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
+  if (document.visibilityState === 'visible' && !incognito) {
     if (!localStorage.getItem(LS_SID) && messagesEl.querySelectorAll('.message').length) {
       startNewSession();
       loadSidebar();
@@ -343,27 +990,48 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-window.addEventListener('focus', () => detectVision());
+window.addEventListener('focus', () => { modelInfoReady = refreshModelInfo(); });
+// Leaving or reloading the page stops its answer in PeerSky too.
+// Closing or refreshing the page while an answer comes: what is written so
+// far is kept first (localStorage is written at once), then it is stopped.
+window.addEventListener('pagehide', () => {
+  if (!run) return;
+  try {
+    if (run.sessionId === currentSessionId) saveMsgsToLS();
+    else saveAnswerTo(run.sessionId, run.msgEl);
+  } catch {}
+  run.controller.abort();
+});
 
+// While an answer comes, the button stops it, unless there is something new
+// to send: that goes as soon as it can (queue.js).
 sendBtn.addEventListener('click', () => {
-  if (isBusy) { abortController?.abort(); } else { send(); }
+  if (run && !hasInput()) stopAnswer(); else send();
 });
 
 promptBox.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!isBusy) send(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 promptBox.addEventListener('input', () => {
   autoResize();
-  try { localStorage.setItem(LS_DRAFT, promptBox.value); } catch {}
+  updateSendButton();
+  saveDraft(currentSessionId, promptBox.value);
+});
+// Pictures and files pasted into the message box are attached.
+promptBox.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  addFiles(files);
 });
 
 attachBtn.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
-  const f = fileInput.files[0];
+  const files = [...fileInput.files];
   fileInput.value = '';
-  if (f) loadImageFile(f);
+  addFiles(files);
 });
-attachRemove.addEventListener('click', clearAttachment);
+
 
 document.getElementById('history-search').addEventListener('input', () => {
   const q = document.getElementById('history-search').value.toLowerCase();
@@ -394,12 +1062,29 @@ function buildPrintHtml(title) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+  // An answer prints as drawn. Its nodes were built from text (markdown.js),
+  // so their HTML holds no markup a model wrote.
   const msgs = [...messagesEl.querySelectorAll('.message')].map(m => {
     const isUser = m.dataset.role === 'user';
-    const content = m.querySelector('.msg-bubble').textContent;
+    const bubble = m.querySelector('.msg-bubble');
+    let body = esc(bubbleText(bubble));
+    // A question's files, by name: their contents are not part of the chat.
+    if (m._attached?.length) body = `<div class="files">${esc('Files: ' + m._attached.map(f => f.name).join(', '))}</div>` + body;
+    if (bubble.classList.contains('md')) {
+      const copy = bubble.cloneNode(true);
+      copy.querySelectorAll('.md-code-copy').forEach(b => b.remove());
+      body = copy.innerHTML;
+    }
+    // An answer from the web: its note above it, and its sources after it,
+    // each a link with its site.
+    const note = !isUser && m._webNote ? `<div class="note">${esc(webNote(m._webNote))}</div>` : '';
+    const sources = !isUser && bubble._sources?.length
+      ? `<div class="sources"><div class="sources-title">Sources</div><ol>${bubble._sources.map(s =>
+        `<li value="${s.n}"><a href="${esc(s.url)}">${esc(s.title)}</a> <span class="host">${esc(s.host)}</span></li>`).join('')}</ol></div>`
+      : '';
     return `<div class="msg ${isUser ? 'user' : 'assistant'}">
   <div class="role">${isUser ? 'You' : 'Assistant'}</div>
-  <div class="bubble">${esc(content)}</div>
+  ${note}<div class="bubble${bubble.classList.contains('md') ? ' md' : ''}">${body}</div>${sources}
 </div>`;
   }).join('\n');
 
@@ -433,7 +1118,45 @@ h1.doc-title {
   font-size: 0.9rem; white-space: pre-wrap; word-break: break-word; max-width: 100%;
 }
 .msg.user .bubble { background: ${msgSelf}; color: ${textClr}; border-top-right-radius: 4px; }
+.files { font-size: 0.78rem; color: ${mutedClr}; margin-bottom: 0.25rem; }
+.note { font-size: 0.75rem; color: ${mutedClr}; margin-bottom: 0.25rem; }
+.md a.cite { font-size: 0.72em; vertical-align: super; text-decoration: none; padding: 0 0.15em; }
+.sources { font-size: 0.75rem; color: ${mutedClr}; margin-top: 0.35rem; }
+.sources-title { font-weight: 600; margin-bottom: 0.15rem; }
+.sources ol { padding-left: 1.4em; }
+.sources a { color: ${textClr}; }
+.sources .host { color: ${mutedClr}; }
 .msg.assistant .bubble { background: ${msgOther}; color: ${textClr}; border-top-left-radius: 4px; }
+.bubble.md { white-space: normal; }
+.bubble.md > :first-child { margin-top: 0; }
+.bubble.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md .md-code, .md .md-table, .md .md-math-block { margin: 0.45em 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 0.6em 0 0.3em; line-height: 1.3; }
+.md h1 { font-size: 1.2em; } .md h2 { font-size: 1.12em; } .md h3 { font-size: 1.05em; } .md h4, .md h5, .md h6 { font-size: 1em; }
+.md ul, .md ol { padding-left: 1.4em; }
+.md .md-tight-text { display: block; }
+.md li.md-task { list-style: none; margin-left: -1.2em; }
+.md .md-check { margin-right: 0.4em; }
+.md li.md-task > .md-check + .md-tight-text, .md li.md-task > .md-check + p { display: inline; }
+.md blockquote { padding-left: 0.8em; border-left: 3px solid ${borderClr}; color: ${mutedClr}; }
+.md hr { border: 0; border-top: 1px solid ${borderClr}; margin: 0.8em 0; }
+.md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em; }
+.md .md-inline-code { padding: 0.1em 0.3em; border-radius: 4px; border: 1px solid ${borderClr}; }
+.md .md-code { border: 1px solid ${borderClr}; border-radius: 8px; overflow: hidden; break-inside: avoid; }
+.md .md-code-head { padding: 0.25em 0.7em; font-size: 0.72em; color: ${mutedClr}; border-bottom: 1px solid ${borderClr}; }
+.md .md-code pre { margin: 0; padding: 0.6em 0.8em; white-space: pre-wrap; word-break: break-word; }
+.md .md-table table { border-collapse: collapse; font-size: 0.9em; }
+.md th, .md td { border: 1px solid ${borderClr}; padding: 0.3em 0.6em; text-align: left; vertical-align: top; }
+.md .md-math { font-family: 'Cambria Math', 'STIX Two Math', 'Times New Roman', serif; }
+.md .md-math-block { display: block; text-align: center; }
+.md .md-frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; font-size: 0.9em; }
+.md .md-frac-num { border-bottom: 1px solid currentColor; padding: 0 0.2em; }
+.md .md-frac-plain .md-frac-num { border-bottom: 0; }
+.md .md-sqrt-body { border-top: 1px solid currentColor; }
+.md .md-math-box { border: 1px solid currentColor; padding: 0 0.3em; }
+.md sup, .md sub { font-size: 0.72em; line-height: 0; }
+.md .md-subsup { display: inline-flex; flex-direction: column; vertical-align: middle; font-size: 0.7em; line-height: 1.15; }
+.md a { color: inherit; }
 .print-footer {
   position: fixed; bottom: 0; left: 0; right: 0;
   text-align: center; font-size: 8pt; color: ${mutedClr};
@@ -474,66 +1197,249 @@ document.getElementById('pdf-btn').addEventListener('click', async () => {
   }
 });
 
+// Files dragged in from anywhere on the page.
+function hasFiles(e) {
+  return [...(e.dataTransfer?.types || [])].includes('Files');
+}
+
 let dragCtr = 0;
 document.addEventListener('dragenter', (e) => {
-  e.preventDefault(); if (!visionSupported) return;
+  if (!hasFiles(e)) return;
+  e.preventDefault();
   dragCtr++; dropOverlay.classList.add('visible');
 });
 document.addEventListener('dragleave', (e) => {
+  if (!hasFiles(e)) return;
   e.preventDefault(); dragCtr--;
   if (dragCtr <= 0) { dragCtr = 0; dropOverlay.classList.remove('visible'); }
 });
-document.addEventListener('dragover',  (e) => e.preventDefault());
+document.addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
 document.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
   e.preventDefault(); dragCtr = 0; dropOverlay.classList.remove('visible');
-  if (!visionSupported) return;
-  const f = e.dataTransfer?.files?.[0];
-  if (f && f.type.startsWith('image/')) loadImageFile(f);
+  const files = [];
+  const folders = [];
+  for (const item of [...(e.dataTransfer.items || [])]) {
+    if (item.kind !== 'file') continue;
+    const entry = item.webkitGetAsEntry?.();
+    const file = item.getAsFile();
+    if (entry?.isDirectory) folders.push(entry.name || file?.name || 'folder');
+    else if (file) files.push(file);
+  }
+  if (!files.length && !folders.length) files.push(...(e.dataTransfer.files || []));
+  addFiles(files, folders);
 });
 
-function loadImageFile(file) {
-  if (!file.type.startsWith('image/')) return;
-  const r = new FileReader();
-  r.onload = () => {
-    pendingImage = { dataUrl: r.result, mimeType: file.type };
-    attachThumb.src = r.result;
-    attachPreview.style.display = 'block';
-  };
-  r.readAsDataURL(file);
+/**
+ * Attaches files: each is read in turn, and any that cannot go are named
+ * above the message box. There is no limit on how many; each file has a
+ * size limit, and so has all that waits here together.
+ * @param {File[]} list
+ * @param {string[]} [folders] Folders dropped in, which are not read.
+ */
+// The files waiting in a chat's message box: the one shown, or one on the
+// shelf.
+function filesFor(sid) {
+  return sid === currentSessionId ? pending : shelf.files(sid);
 }
 
-function clearAttachment() {
-  pendingImage = null; attachThumb.src = ''; attachPreview.style.display = 'none';
+function setFilesFor(sid, list) {
+  if (sid === currentSessionId) pending = list;
+  else shelf.keep(sid, { files: list });
+}
+
+function addFiles(list, folders = []) {
+  const files = [...list].filter(Boolean);
+  if (!files.length && !folders.length) return;
+  // A new batch: the last batch's problems were said already.
+  if (!pending.some(f => f.status === 'reading')) problems = [];
+  for (const name of folders) problems.push(new FileProblem(cleanName(name), 'folder'));
+  for (const file of files) {
+    const entry = { id: ++fileSeq, name: cleanName(file.name), kind: 'file', status: 'reading', items: [], file, sid: currentSessionId };
+    pending.push(entry);
+    reading = reading.then(() => readEntry(entry)).catch(() => {});
+  }
+  drawChips();
+  reportProblems();
+  updateSendButton();
+}
+
+function heldText(list = pending) {
+  return list.reduce((n, f) => n + f.items.reduce((m, i) => m + (i.text ? i.text.length : 0), 0), 0);
+}
+
+function heldPictures(list = pending) {
+  return list.reduce((n, f) => n + f.items.reduce((m, i) => m + (i.dataUrl ? i.dataUrl.length : 0), 0), 0);
+}
+
+// A file is read for the chat it was attached in, shown or not.
+async function readEntry(entry) {
+  if (!filesFor(entry.sid).includes(entry)) return;
+  try {
+    // Whether the model reads pictures is known first.
+    await modelInfoReady;
+    const { kind, items } = await readFile(entry.file, { vision: visionSupported });
+    const list = filesFor(entry.sid);
+    if (!list.includes(entry)) return;
+    const text = items.reduce((n, i) => n + (i.text ? i.text.length : 0), 0);
+    const pictures = items.reduce((n, i) => n + (i.dataUrl ? i.dataUrl.length : 0), 0);
+    if (heldText(list) + text > MAX_HELD_TEXT || heldPictures(list) + pictures > MAX_HELD_PICTURE_BYTES) throw new FileProblem(entry.name, 'full');
+    Object.assign(entry, { kind, items, status: 'ready', file: null });
+  } catch (err) {
+    setFilesFor(entry.sid, filesFor(entry.sid).filter(f => f !== entry));
+    if (entry.sid === currentSessionId) problems.push(err instanceof FileProblem ? err : new FileProblem(entry.name, 'unreadable'));
+  }
+  if (entry.sid !== currentSessionId) return;
+  drawChips();
+  reportProblems();
+  updateSendButton();
+}
+
+function reportProblems() {
+  if (problems.length) say(problemLines(problems, nameList).join('\n'), { long: true });
+}
+
+// A file as a small chip: its picture, or an icon for its kind.
+function fileChip(file, onRemove = null) {
+  const chip = document.createElement('span');
+  chip.className = 'file-chip' + (file.status === 'reading' ? ' reading' : '');
+  chip.title = file.name;
+  const thumb = file.thumb || (file.kind === 'image' && file.items?.[0]?.dataUrl);
+  if (thumb && onRemove) {
+    const img = document.createElement('img');
+    img.src = thumb;
+    img.alt = '';
+    chip.appendChild(img);
+  } else {
+    const icon = document.createElement('span');
+    icon.className = 'icon';
+    const svg = file.kind === 'image' ? 'image' : file.kind === 'pdf' ? 'filetype-pdf' : 'file-text';
+    icon.style.setProperty('--icon', `url(./assets/svg/${svg}.svg)`);
+    chip.appendChild(icon);
+  }
+  const name = document.createElement('span');
+  name.className = 'file-chip-name';
+  name.textContent = file.name;
+  chip.appendChild(name);
+  if (onRemove) {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'file-chip-remove';
+    remove.setAttribute('aria-label', `Remove ${file.name}`);
+    remove.title = 'Remove';
+    const x = document.createElement('span');
+    x.className = 'icon';
+    x.style.setProperty('--icon', 'url(./assets/svg/x.svg)');
+    remove.appendChild(x);
+    remove.addEventListener('click', onRemove);
+    chip.appendChild(remove);
+  }
+  return chip;
+}
+
+function drawChips() {
+  attachList.replaceChildren(...pending.map(file => fileChip(file, () => {
+    pending = pending.filter(f => f !== file);
+    drawChips();
+    updateSendButton();
+    promptBox.focus();
+  })));
+  attachList.hidden = pending.length === 0;
 }
 
 function autoResize() {
   promptBox.style.height = 'auto';
-  promptBox.style.height = Math.min(promptBox.scrollHeight, 128) + 'px';
+  promptBox.style.height = Math.min(promptBox.scrollHeight, 160) + 'px';
 }
 
-async function send() {
-  const prompt = promptBox.value.trim();
-  if (!prompt && !pendingImage) return;
-  promptBox.value = '';
-  autoResize();
-  try { localStorage.removeItem(LS_DRAFT); } catch {}
-  showWelcome(false);
+function hasInput() {
+  return !!promptBox.value.trim() || pending.length > 0;
+}
 
-  const msgEl = addMessage('user', prompt);
-  if (pendingImage) {
-    const img = document.createElement('img');
-    img.src = pendingImage.dataUrl;
-    msgEl.querySelector('.msg-bubble').appendChild(img);
-    msgEl._imageData = pendingImage;
+// A question goes now, or, while an answer comes in this chat, starts it
+// over (the model has not begun writing) or waits for it (queue.js).
+// Suggestions on the new-chat screen pass their own words.
+async function send(given) {
+  const fromBox = typeof given !== 'string';
+  if (sending) return;
+  if (!(fromBox ? hasInput() : given.trim())) return;
+  if (run && run.sessionId !== currentSessionId) {
+    say('An answer is still coming in another chat. Wait for it, or stop it there.');
+    return;
   }
-  clearAttachment();
-  saveMsgsToLS();
-  await saveToMemory('user', prompt);
-  await runInference();
-  loadSidebar();
+  sending = true;
+  const chat = currentSessionId;
+  try {
+    // Files still being read go with it once they are. A chat left
+    // meanwhile keeps its message and files in its own box (leaveChat).
+    if (pending.some(f => f.status === 'reading')) {
+      sendBtn.classList.add('waiting');
+      await reading;
+      sendBtn.classList.remove('waiting');
+      if (currentSessionId !== chat) return;
+    }
+    const text = (fromBox ? promptBox.value : given).trim();
+    const files = pending.filter(f => f.status === 'ready');
+    if (!text && !files.length) return;
+    if (run && run.sessionId !== currentSessionId) return;
+    if (fromBox) {
+      promptBox.value = '';
+      autoResize();
+      saveDraft(chat, '');
+    }
+    pending = [];
+    drawChips();
+    showWelcome(false);
+
+    const attached = files.map(f => ({ name: f.name, kind: f.kind, thumb: f.kind === 'image' ? f.items[0]?.dataUrl : null }));
+    follow = true;
+    const msgEl = addMessage('user', text, false, null, attached);
+    msgEl._files = files.flatMap(f => f.items);
+    const sessionId = currentSessionId;
+    const action = whenSent(run ? run.phase : null);
+    if (action === 'queue') {
+      markQueued(msgEl, true);
+      queued.push(msgEl);
+    }
+    saveMsgsToLS();
+    if (action === 'restart') {
+      // The model had not begun its answer: it starts over with this too.
+      run.reason = 'restart';
+      run.controller.abort();
+    } else if (action === 'send') {
+      runInference();
+    }
+    // Not waited for: a message sent right after this one goes at once.
+    saveToMemory('user', text, sessionId, { files: attached.map(f => f.name) });
+  } finally {
+    sending = false;
+    sendBtn.classList.remove('waiting');
+    updateSendButton();
+  }
 }
 
-function addMessage(role, content, save = true) {
+// A message sent while the answer was being written, until its turn.
+function markQueued(msgEl, on) {
+  msgEl.classList.toggle('queued', on);
+  const role = msgEl.querySelector('.msg-role');
+  if (role) role.textContent = on ? 'You · Queued' : 'You';
+}
+
+// webReason: why a web search had nothing to read, for the note above an
+// answer (web.js webNote).
+// extra: { media, stopped }, a picture or audio file the answer carries
+// and whether it was stopped for repeating itself.
+function addMessage(role, content, save = true, route = null, attached = null, webReason = null, extra = {}) {
+  // Chats kept before stopped answers had a note of their own: the words
+  // that stood in for the answer become the note.
+  if (role === 'assistant' && /^(?:\u26A0\uFE0F? Stopped|\u2715 Cancelled)$/.test(content || '')) {
+    content = '';
+    extra = { ...extra, stopped: 'stop' };
+  }
   const div = document.createElement('div');
   div.className = 'message ' + (role === 'user' ? 'msg-user' : 'msg-assistant');
   div.dataset.role = role;
@@ -544,19 +1450,47 @@ function addMessage(role, content, save = true) {
 
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
-  if (content) bubble.textContent = content;
+  if (content) setBubble(bubble, content, role === 'assistant');
+
+  // The files a question went with: pictures as they are, the rest by name.
+  let filesEl = null;
+  const files = Array.isArray(attached) ? attached.filter(f => f && typeof f.name === 'string') : [];
+  if (role === 'user' && files.length) {
+    div._attached = files.map(f => ({ name: cleanName(f.name), kind: typeof f.kind === 'string' ? f.kind : 'file' }));
+    filesEl = document.createElement('div');
+    // Pictures first, then the other files by name.
+    const pictures = files.filter(f => f.thumb);
+    filesEl.className = 'msg-files' + (pictures.length > 3 ? ' many' : '');
+    for (const f of [...pictures, ...files.filter(f => !f.thumb)]) {
+      if (f.thumb) {
+        const img = document.createElement('img');
+        img.src = f.thumb;
+        img.alt = cleanName(f.name);
+        img.title = cleanName(f.name);
+        filesEl.appendChild(img);
+      } else {
+        filesEl.appendChild(fileChip({ name: cleanName(f.name), kind: f.kind }));
+      }
+    }
+  }
 
   const actions = document.createElement('div');
   actions.className = 'msg-actions';
 
   const copyBtn = makeActionBtn('./assets/svg/copy.svg', 'Copy');
-  copyBtn.addEventListener('click', () => safeCopy(bubble.textContent));
+  copyBtn.addEventListener('click', () => {
+    safeCopy(bubbleText(bubble));
+    copyBtn.classList.add('done');
+    copyBtn.title = 'Copied';
+    setTimeout(() => { copyBtn.classList.remove('done'); copyBtn.title = 'Copy'; }, 1200);
+  });
   actions.appendChild(copyBtn);
 
   const editArea = document.createElement('div');
   editArea.className = 'msg-edit-area';
   const editTA = document.createElement('textarea');
   editTA.className = 'msg-edit-textarea';
+  editTA.setAttribute('aria-label', 'Edit message');
   const editBtns = document.createElement('div');
   editBtns.className = 'msg-edit-btns';
   const sendEditBtn = document.createElement('button');
@@ -571,12 +1505,14 @@ function addMessage(role, content, save = true) {
 
   if (role === 'user') {
     const editBtn = makeActionBtn('./assets/svg/edit.svg', 'Edit');
-    editBtn.addEventListener('click', () => { editTA.value = bubble.textContent; editArea.classList.add('open'); editTA.focus(); });
+    editBtn.addEventListener('click', () => { editTA.value = bubbleText(bubble); editArea.classList.add('open'); editTA.focus(); });
     actions.appendChild(editBtn);
     sendEditBtn.addEventListener('click', () => {
       const newContent = editTA.value.trim();
-      if (!newContent) return;
-      bubble.textContent = newContent;
+      if (!newContent && !div._files?.length) return;
+      // One answer at a time: a second would take over Stop from the first.
+      if (run) { say('Wait for the answer, or stop it, before you edit.'); return; }
+      setBubble(bubble, newContent);
       editArea.classList.remove('open');
       const msgs = [...messagesEl.querySelectorAll('.message')];
       msgs.slice(msgs.indexOf(div) + 1).forEach(m => m.remove());
@@ -585,28 +1521,86 @@ function addMessage(role, content, save = true) {
   } else {
     const retryBtn = makeActionBtn('./assets/svg/arrow-repeat.svg', 'Retry');
     retryBtn.addEventListener('click', () => {
+      if (run) { say('Wait for the answer, or stop it, before you retry.'); return; }
       const allMsgs = [...messagesEl.querySelectorAll('.message')];
       const idx = allMsgs.indexOf(div);
       allMsgs.slice(idx).forEach(m => m.remove());
       runInference();
     });
     actions.appendChild(retryBtn);
+    div._retry = () => retryBtn.click();
+    // Reads the answer aloud with the voice from Settings, or stops.
+    const readBtn = makeActionBtn('./assets/svg/volume-up.svg', 'Read aloud');
+    readBtn.classList.add('msg-read-btn');
+    readBtn.addEventListener('click', () => readAloud(div, readBtn));
+    actions.appendChild(readBtn);
   }
 
-  div.append(roleEl, bubble, actions, editArea);
+  div.append(roleEl, ...(filesEl ? [filesEl] : []), bubble, actions, editArea);
+  // A question that is only files shows no empty bubble.
+  if (role === 'user' && !content && filesEl) bubble.hidden = true;
+  if (role === 'user' && typeof extra?.filesNote === 'string') setFilesNote(div, extra.filesNote.slice(0, 2000));
+  if (role === 'assistant') {
+    setMessageRoute(div, cleanRoute(route));
+    // Drawn before it was in the message: its sources go under it now.
+    showSources(bubble, bubble._sources || []);
+    if (typeof webReason === 'string') setWebNote(div, webReason);
+    // A saved error keeps its button. An answer that only starts with the
+    // same words gets none: errors are saved behind the warning sign.
+    const saved = /^⚠️? /.test(content || '');
+    if (saved && needsSettings(content.replace(/^⚠️? /, ''))) addSettingsLink(div);
+    const media = cleanMedia(extra?.media);
+    if (media) showMedia(div, media);
+    if (extra?.stopped === 'repeat' || extra?.stopped === 'stop') setStopped(div, extra.stopped);
+    if (extra?.map) showKeptMap(div, extra.map);
+  }
   messagesEl.appendChild(div);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  followDown();
   if (save) saveMsgsToLS();
   return div;
 }
 
-function makeActionBtn(src, title) {
+// Where this answer ran, after "Assistant" on its label, when PeerSky said,
+// with the model Automatic picked for it: "Assistant \u00B7 Qwen3 8B \u00B7 Studio",
+// and "From disk" when that device read experts from its disk.
+function setMessageRoute(div, route) {
+  div._route = route || null;
+  const roleEl = div.querySelector('.msg-role');
+  const parts = route ? ['Assistant', ...(route.model ? [route.model] : []), routeLabel(route), ...(route.storage ? ['From disk'] : [])] : ['Assistant'];
+  roleEl.textContent = parts.join(' \u00B7 ');
+  const names = route ? stageNames(route) : '';
+  roleEl.title = names ? 'Split across ' + names : '';
+  setContinued(div, route?.continued || []);
+}
+
+// A short note under an answer that another device carried on because the
+// one running it stopped: "Continued on Laptop".
+function setContinued(div, names) {
+  let note = div.querySelector('.msg-note');
+  if (!names.length) {
+    note?.remove();
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'msg-note';
+    div.querySelector('.msg-bubble').after(note);
+  }
+  note.textContent = 'Continued on ' + names.map(name => name || 'another device').join(', then ');
+}
+
+// An action under a message: the icon alone, named for screen readers.
+function makeActionBtn(src, label) {
   const btn = document.createElement('button');
+  btn.type = 'button';
   btn.className = 'msg-action-btn';
-  btn.title = title;
-  const img = document.createElement('img');
-  img.src = src; img.alt = title;
-  btn.appendChild(img);
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  const icon = document.createElement('span');
+  icon.className = 'icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.style.setProperty('--icon', `url(${src})`);
+  btn.appendChild(icon);
   return btn;
 }
 
@@ -626,98 +1620,1039 @@ function fallbackCopy(text) {
   document.body.removeChild(ta);
 }
 
-function setBusy(busy) {
-  isBusy = busy;
-  sendBtn.classList.toggle('busy', busy);
-  sendIcon.src = busy ? './assets/svg/x.svg' : './assets/svg/arrow-up.svg';
-
-  if (busy) {
-    // Disabling the textarea blurs it, so remember whether it was in use.
-    refocusPrompt = document.activeElement === promptBox || document.activeElement === sendBtn;
-    promptBox.disabled = true;
-  } else {
-    promptBox.disabled = false;
-    if (refocusPrompt && !isTypingElsewhere()) promptBox.focus();
-    refocusPrompt = false;
-  }
+// The send button: Stop while an answer comes and there is nothing new to
+// send, else Send.
+function updateSendButton() {
+  const stop = !!run && !hasInput();
+  sendBtn.classList.toggle('busy', stop);
+  sendIcon.src = stop ? './assets/svg/x.svg' : './assets/svg/arrow-up.svg';
+  sendBtn.setAttribute('aria-label', stop ? 'Stop' : 'Send');
+  sendBtn.title = stop ? 'Stop' : 'Send (Enter)';
 }
 
-function isTypingElsewhere() {
-  const el = document.activeElement;
-  if (!el || el === document.body || el === promptBox) return false;
-  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
+// Stop ends the answer where it is. Messages that waited for the next one
+// stay in the chat, unanswered.
+function stopAnswer() {
+  if (!run) return;
+  run.reason = 'stop';
+  for (const m of queued) markQueued(m, false);
+  queued = [];
+  run.controller.abort();
 }
 
-function serializeMessages() {
-  return [...messagesEl.querySelectorAll('.message')].map(m => {
-    const text = m.querySelector('.msg-bubble').textContent;
-    const imgData = m._imageData;
-    if (imgData) return { role: m.dataset.role, content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: imgData.dataUrl } }] };
-    return { role: m.dataset.role, content: text };
-  });
-}
-
-async function buildMemoryContext() {
-  if (!memoryEnabled || !window.llmMemory) return '';
+async function buildMemoryContext(sessionId, contextTokens = 8192) {
+  // An incognito chat reads no memory.
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return '';
   try {
     const recent = await window.llmMemory.list({ limit: 50 });
     if (!recent.length) return '';
     const lines = recent.map(e =>
       '[' + e.appId + ' ' + (e.ts || '').slice(0, 16) + '] ' + e.role + ': ' + e.content.slice(0, 300)
     );
-    return '\n\nThe user\'s recent activity across PeerSky apps (use as context when relevant):\n' + lines.join('\n');
+    // At most a seventh of what the model reads at once, the newest kept:
+    // the question, its files, a web search's pages and the answer need the
+    // rest. Fifty entries could fill a small model by themselves.
+    const room = Math.floor((Number.isInteger(contextTokens) && contextTokens >= 512 ? contextTokens : 8192) / 7 * 3.5);
+    let used = 0;
+    let from = lines.length;
+    while (from > 0 && used + lines[from - 1].length + 1 <= room) used += lines[--from].length + 1;
+    if (from === lines.length) return '';
+    return '\n\nThe user\'s recent activity across PeerSky apps (use as context when relevant):\n' + lines.slice(from).join('\n');
   } catch { return ''; }
 }
 
+// What PeerSky says of the model picked, for the Thinking line and which
+// files fit. It never holds a question up long: past 2.5 s, what it said last.
+async function infoFor() {
+  if (!window._llmBridge?.modelInfo) return modelInfo || null;
+  const asking = Promise.resolve(window._llmBridge.modelInfo(modelArgs())).catch(() => null);
+  const late = new Promise(resolve => setTimeout(() => resolve(undefined), 2500));
+  const info = await Promise.race([asking, late]);
+  if (info === undefined) return modelInfo || null;
+  return info && typeof info === 'object' ? info : null;
+}
+
+// "Qwen3.5 9B on Studio": the model and where it runs, after Thinking.
+// Automatic says which model it picked, by the name the model menu gives
+// it (route.js labelFor).
+function runLabel(route, raw = null) {
+  return labelFor(route, raw, { picked: pickedName(), entries: modelMenu.entries, builtin: modelMenu.builtin });
+}
+
+// The model picked in the menu by name, '' with Automatic.
+function pickedName() {
+  return modelMenu.builtin ? (modelMenu.value ? modelMenu.entry.name : '') : String(modelInfo?.model || '');
+}
+
+const NOTHING_FIT = 'None of the files fit what the model reads at once. Attach fewer or shorter files.';
+
+// When the last answer's first words came, and from which model in the menu:
+// whether the model is likely still loaded (start.js slowAfter).
+let lastWords = { at: 0, model: '' };
+
+// A picture drawn smaller is kept, so the next question does not draw it again.
+async function shrunk(item, side) {
+  if (Math.max(item.width, item.height) <= side) return item;
+  if (item._small?.side === side) return item._small.item;
+  const small = await shrinkPicture(item, side);
+  item._small = { side, item: small };
+  return small;
+}
+
+/**
+ * The messages for a question, with as many files as fit what the model
+ * reads at once and what a request may carry (4 MB to another device). The
+ * files of the messages since the last answer come first; older ones go
+ * along while there is room, as they did before.
+ * @returns {Promise<{ messages: Array<object>, notes: Map, noVision: Map, empty: boolean }>}
+ */
+// chat: the answer's own chat's messages, as they were when it started:
+// the person may be in another chat by the time this runs.
+async function buildRequest(system, info, answerEl, search = false, chat = null) {
+  // An answer stopped before any words is not part of what the model reads.
+  const els = (chat || [...messagesEl.querySelectorAll('.message')])
+    .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !bubbleText(m.querySelector('.msg-bubble')).trim()));
+  const vision = info?.vision === true;
+  const remote = modelMenu.builtin && mayLeave(cleanRoute(info?.route), info);
+  const texts = els.map(m => bubbleText(m.querySelector('.msg-bubble')));
+  let lastAnswer = -1;
+  els.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
+  const fresh = els.slice(lastAnswer + 1).filter(m => m.dataset.role === 'user');
+  const older = els.slice(0, lastAnswer + 1).filter(m => m._files?.length);
+  // The question being answered: an earlier file's parts are picked for it
+  // too, so a follow-up about another part of a long PDF finds it.
+  const asked = fresh.length ? texts[els.indexOf(fresh[fresh.length - 1])] : '';
+
+  let usedTokens = textTokens(system) + 8;
+  let usedBytes = utf8Length(system) + 64;
+  // A web search adds its pages to the request: room is kept for them.
+  if (search) {
+    usedTokens += WEB_RESERVE.tokens;
+    usedBytes += WEB_RESERVE.bytes;
+  }
+  for (const t of texts) {
+    usedTokens += textTokens(t) + 8;
+    usedBytes += Math.ceil(utf8Length(t) * 1.1) + 32;
+  }
+  let budget = budgetFor({ contextTokens: info?.contextTokens, usedTokens, remote, usedBytes });
+  const taken = new Map();
+  const notes = new Map();
+  const noVision = new Map();
+  for (const m of [...fresh, ...older.slice().reverse()]) {
+    let items = m._files || [];
+    if (!items.length) continue;
+    const isFresh = fresh.includes(m);
+    if (!vision) {
+      const pictures = items.filter(i => i.kind === 'image');
+      if (pictures.length && isFresh) noVision.set(m, pictures.map(p => p.name));
+      items = items.filter(i => i.kind !== 'image');
+    }
+    // Many pictures share what the text leaves: each drawn smaller.
+    const pictures = items.filter(i => i.kind === 'image');
+    if (pictures.length) {
+      const textNeed = items.reduce((n, i) => n + (i.kind === 'image' ? 0 : textTokens(i.text || '')), 0);
+      const side = pictureSide(pictures.length, budget.tokens - textNeed);
+      items = await Promise.all(items.map(i => (i.kind === 'image' ? shrunk(i, side) : i)));
+    }
+    // Parts and text are bounded per message (the AI mesh's lib/body.js).
+    const own = texts[els.indexOf(m)].length;
+    // A long file gives the parts that best match the question.
+    const question = [...new Set([asked, texts[els.indexOf(m)]])].join('\n');
+    const plan = planFiles(items, { ...budget, parts: MAX_PARTS - 1, text: MAX_MESSAGE_TEXT - own }, { question });
+    budget = plan.rest;
+    taken.set(m, plan.take);
+    if (isFresh) notes.set(m, { left: plan.left, cut: plan.cut, read: plan.read });
+  }
+
+  const build = () => [
+    { role: 'system', content: system },
+    ...els.map((m, i) => ({
+      role: m.dataset.role,
+      content: m.dataset.role === 'user' ? messageContent(texts[i], taken.get(m) || []) : texts[i]
+    }))
+  ];
+  let messages = build();
+  // The size is estimated above; past the limit, pictures go, oldest first.
+  const cap = remote ? MAX_REMOTE_BYTES : MAX_LOCAL_BYTES;
+  for (const m of [...older, ...fresh]) {
+    if (utf8Length(JSON.stringify(messages)) <= cap) break;
+    const items = taken.get(m) || [];
+    const pictures = items.filter(i => i.kind === 'image');
+    if (!pictures.length) continue;
+    taken.set(m, items.filter(i => i.kind !== 'image'));
+    notes.get(m)?.left.push(...pictures.map(p => p.name));
+    messages = build();
+  }
+  // Files alone, none of which fit: nothing to ask.
+  const empty = fresh.length > 0 && fresh.every(m => {
+    const c = messages[els.indexOf(m) + 1].content;
+    return typeof c === 'string' ? !c.trim() : false;
+  });
+  return { messages, notes, noVision, empty };
+}
+
+// Under a question: which of its files the model did not see, or read in
+// part (attachments.js fileNoteLines). Said there only, never above the
+// message box too, and kept with the question (messageRecord). moreContext:
+// what the model and this computer could read at once, when that is more
+// than now.
+function showFileNotes(notes, noVision, moreContext = 0) {
+  for (const m of new Set([...notes.keys(), ...noVision.keys()])) {
+    const { left = [], cut = [], read = [] } = notes.get(m) || {};
+    setFilesNote(m, fileNoteLines({ left, cut, read, noVision: noVision.get(m) || [] }, { moreContext }).join(' '));
+  }
+}
+
+function setFilesNote(m, text) {
+  let note = m.querySelector('.files-note');
+  m._filesNote = text || null;
+  if (!text) {
+    note?.remove();
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'msg-note files-note';
+    m.querySelector('.msg-bubble').after(note);
+  }
+  note.textContent = text;
+}
+
+// An answer that finished after its chat was left, saved where that chat
+// is: the chat as it was kept on the shelf, in its order, messages that
+// waited for the next answer included.
+function saveAnswerTo(sessionId, msgEl) {
+  if (isIncognito(sessionId)) return;
+  try {
+    const kept = shelf.peek(sessionId)?.els;
+    let records;
+    if (kept) {
+      records = kept.filter(m => m.dataset.role === 'user' || m._stopped || bubbleText(m.querySelector('.msg-bubble'))).map(messageRecord);
+    } else {
+      records = JSON.parse(localStorage.getItem(`${LS_MSGS}-${sessionId}`) || '[]');
+      if (bubbleText(msgEl.querySelector('.msg-bubble'))) records.push(messageRecord(msgEl));
+    }
+    localStorage.setItem(`${LS_MSGS}-${sessionId}`, JSON.stringify(records));
+  } catch {}
+}
+
+// --- Pictures and audio made here, kept in media.js on this computer ---
+
+// A picture or audio file under an answer, from the page's own database.
+// One that is gone (an incognito chat, or let go for room) says so.
+async function showMedia(msgEl, media, bytes = null) {
+  msgEl._media = media;
+  msgEl.querySelector('.msg-media')?.remove();
+  const box = document.createElement('div');
+  box.className = 'msg-media';
+  msgEl.querySelector('.msg-bubble').after(box);
+  let blob = bytes ? new Blob([bytes], { type: media.kind === 'image' ? 'image/png' : 'audio/wav' }) : null;
+  if (!blob) blob = (await getMedia(media.id))?.blob || null;
+  if (!blob) {
+    box.className = 'msg-media gone';
+    box.textContent = media.kind === 'image' ? 'This picture is no longer on this computer.' : 'This audio is no longer on this computer.';
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  if (media.kind === 'image') {
+    const img = document.createElement('img');
+    img.className = 'msg-picture';
+    img.src = url;
+    img.alt = media.prompt || 'Picture';
+    if (media.width && media.height) { img.width = media.width; img.height = media.height; }
+    box.appendChild(img);
+  } else {
+    const audio = document.createElement('audio');
+    audio.className = 'msg-audio';
+    audio.controls = true;
+    audio.preload = 'metadata';
+    audio.src = url;
+    box.appendChild(audio);
+  }
+  const bar = document.createElement('div');
+  bar.className = 'msg-media-bar';
+  const caption = document.createElement('span');
+  caption.className = 'msg-media-caption';
+  caption.textContent = media.kind === 'image'
+    ? pictureCaption(media)
+    : [media.model, Number.isFinite(media.seconds) ? seconds(media.seconds * 1000) : ''].filter(Boolean).join(' · ');
+  bar.appendChild(caption);
+  const save = document.createElement('a');
+  save.className = 'msg-media-btn';
+  save.href = url;
+  save.download = fileName(media, media.kind === 'image' ? 'png' : 'wav');
+  save.textContent = 'Save';
+  bar.appendChild(save);
+  if (media.kind === 'image') {
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'msg-media-btn';
+    copy.textContent = 'Copy';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+        copy.textContent = 'Copied';
+      } catch {
+        copy.textContent = 'Could not copy';
+      }
+      setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+    });
+    bar.appendChild(copy);
+  }
+  box.appendChild(bar);
+}
+
+// Under an answer that was stopped: why, and Retry. 'repeat': it kept
+// repeating itself. 'stop': the person stopped it, or the page was closed
+// or refreshed while it came. What was written stays as the message; with
+// nothing written yet, only the note shows.
+const STOPPED_NOTE = 'Stopped.';
+function setStopped(msgEl, why = 'repeat') {
+  msgEl._stopped = why === 'repeat' ? 'repeat' : 'stop';
+  const bubble = msgEl.querySelector('.msg-bubble');
+  if (!bubbleText(bubble).trim()) bubble.hidden = true;
+  let note = msgEl.querySelector('.msg-stopped');
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'msg-note msg-stopped';
+    bubble.after(note);
+  }
+  note.textContent = (why === 'repeat' ? REPEAT_NOTE : STOPPED_NOTE) + ' ';
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'msg-inline-btn';
+  retry.textContent = 'Retry';
+  retry.addEventListener('click', () => msgEl._retry?.());
+  note.appendChild(retry);
+}
+
+// The voice: Settings' choice, on this computer. null in a PeerSky without it.
+function voiceBridge() {
+  return window._llmBridge?.voice || null;
+}
+
+// Speech for text, a sentence at a time, played as it comes. Resolves when
+// it has all been played or was stopped; stop() stops it at once.
+function speakText(text, { lang = speechLang(text), onLevel, player = null } = {}) {
+  const voice = voiceBridge();
+  const own = !player;
+  const out = player || new Player({ onLevel });
+  let id = null;
+  let stopped = false;
+  const finished = (async () => {
+    try {
+      ({ id } = await voice.speak({ text: text.slice(0, 20000), lang }));
+    } catch (err) {
+      // A voice that does not speak this language reads it in English.
+      if (lang === 'en' || stopped) throw err;
+      ({ id } = await voice.speak({ text: text.slice(0, 20000), lang: 'en' }));
+    }
+    for (;;) {
+      if (stopped) return;
+      const step = await voice.speakNext(id);
+      if (stopped || step.done) return;
+      out.enqueue(step.value.pcm, step.value.sampleRate);
+    }
+  })();
+  // Stopping ends the wait at once: a player stopped calls no onIdle.
+  let idle = null;
+  const played = finished.then(() => new Promise((resolve) => {
+    if (stopped || !out.playing) return resolve();
+    idle = resolve;
+    const prev = out.onIdle;
+    out.onIdle = () => { out.onIdle = prev; prev?.(); resolve(); };
+  }));
+  return {
+    played,
+    stop() {
+      stopped = true;
+      if (id) Promise.resolve(voice.speakStop(id)).catch(() => {});
+      if (own) out.close(); else out.stop();
+      idle?.();
+    }
+  };
+}
+
+let readingAloud = null;
+
+// The speaker button under an answer: reads it aloud, or stops.
+async function readAloud(msgEl, btn) {
+  if (readingAloud) {
+    const was = readingAloud;
+    readingAloud.stop();
+    if (was.msgEl === msgEl) return;
+  }
+  const voice = voiceBridge();
+  if (!voice) return;
+  const text = splitSources(bubbleText(msgEl.querySelector('.msg-bubble'))).answer.trim();
+  if (!text || isNotice(text)) return;
+  let status = null;
+  try { status = await voice.status(); } catch {}
+  if (status && status.available === false && cannotText(status.message)) {
+    say(cannotText(status.message), { long: true });
+    return;
+  }
+  if (!status?.packs?.some(p => p.kind === 'tts' && p.installed)) {
+    say('No voice yet. Get one in Settings > AI / LLMs, under Voice.', { long: true });
+    return;
+  }
+  const icon = btn.querySelector('.icon');
+  const me = { msgEl, stop: () => {} };
+  readingAloud = me;
+  btn.classList.add('active');
+  btn.title = 'Stop reading';
+  icon.style.setProperty('--icon', 'url(./assets/svg/stop.svg)');
+  const speech = speakText(text);
+  me.stop = () => speech.stop();
+  try {
+    await speech.played;
+  } catch (err) {
+    say(errorText(err), { long: true });
+  } finally {
+    speech.stop();
+    if (readingAloud === me) readingAloud = null;
+    btn.classList.remove('active');
+    btn.title = 'Read aloud';
+    icon.style.setProperty('--icon', 'url(./assets/svg/volume-up.svg)');
+  }
+}
+
+// The Thinking line while a picture is made: "Generating…", how far, and a bar.
+function pictureStep(e) {
+  if (e.phase === 'engine') return e.total ? `Getting the picture engine… ${Math.round(100 * e.received / e.total)}%` : 'Getting the picture engine…';
+  if (e.phase === 'load') return 'Generating… loading the model';
+  if (e.phase === 'steps' && e.steps) return `Generating… step ${Math.min(e.step, e.steps)} of ${e.steps}`;
+  if (e.phase === 'decode') return 'Generating… finishing';
+  return 'Generating…';
+}
+
+// How far a picture is, 0 to 1, from its progress, or null to leave it.
+function pictureShare(e) {
+  if (e.phase === 'engine' && e.total) return e.received / e.total;
+  if (e.phase === 'load' && e.steps) return 0.1 * Math.min(e.step, e.steps) / e.steps;
+  if (e.phase === 'steps' && e.steps) return 0.1 + 0.8 * Math.min(e.step, e.steps) / e.steps;
+  if (e.phase === 'decode') return 0.92;
+  if (e.phase === 'save') return 0.98;
+  return null;
+}
+
+// A picture made on another of the person's devices (src/llm/mesh.js
+// aiMeshImage), with its progress. Resolves with what came back, or null.
+async function meshPicture(prompt, signal, show) {
+  const bridge = window._llmBridge;
+  const id = await bridge.meshImage({ prompt });
+  const stop = () => { Promise.resolve(bridge.iteratorReturn(id)).catch(() => {}); };
+  signal.addEventListener('abort', stop, { once: true });
+  let device = '';
+  try {
+    for (;;) {
+      const step = await untilStop(bridge.iteratorNext(id), signal);
+      if (!step || step.done) return null;
+      const v = step.value || {};
+      if (v.done) return { ...v.done, device: v.done.device || device };
+      if (v.route) { device = v.route.local ? '' : v.route.device; show({ phase: 'start' }, device); }
+      if (v.progress) show(v.progress, device);
+      if ('waiting' in v) show(v.waiting ? { waiting: v.waiting } : { phase: 'start' }, device);
+    }
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+// A picture for an ask, on this computer or another of the person's
+// devices, shown under the answer and kept with the chat on this computer.
+// Resolves with the answer's text, or '' when stopped.
+async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = 'here') {
+  const bridge = window._llmBridge;
+  const job = 'pic-' + mediaId();
+  const bar = document.createElement('div');
+  bar.className = 'msg-progress';
+  const fill = document.createElement('span');
+  bar.appendChild(fill);
+  thinking.textContent = 'Generating…';
+  thinking.after(bar);
+  const show = (e, device = '') => {
+    thinking.textContent = e.waiting ? waitText(e.waiting) : pictureStep(e) + (device ? ' on ' + device : '');
+    const share = pictureShare(e);
+    if (share !== null) fill.style.width = Math.round(share * 100) + '%';
+  };
+  const unlisten = where === 'here' ? bridge.onImageProgress((e) => { if (e && e.job === job) show(e); }) : null;
+  const onAbort = () => { if (where === 'here') Promise.resolve(bridge.stopImage(job)).catch(() => {}); };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    const made = where === 'mesh' ? await meshPicture(prompt, signal, show) : await bridge.makeImage({ job, prompt });
+    if (signal.aborted || !made) return '';
+    let name = made.model;
+    if (where === 'here') {
+      try { name = (await bridge.imageStatus()).models.find(m => m.id === made.model)?.name || name; } catch {}
+    }
+    const media = cleanMedia({ id: mediaId(), kind: 'image', model: [name, made.device].filter(Boolean).join(' on '), prompt, ms: made.ms, width: made.width, height: made.height });
+    // Kept on this computer, never for an incognito chat.
+    if (!isIncognito(sessionId)) await putMedia(media, made.png, 'image/png').catch(() => {});
+    await showMedia(msgEl, media, made.png);
+    return 'Picture: ' + prompt;
+  } catch (err) {
+    if (signal.aborted) return '';
+    throw err;
+  } finally {
+    unlisten?.();
+    signal.removeEventListener('abort', onAbort);
+    bar.remove();
+  }
+}
+
+// An audio file of words read aloud with the voice from Settings.
+async function makeAudio(msgEl, thinking, words, signal, sessionId) {
+  const voice = voiceBridge();
+  thinking.textContent = 'Making audio…';
+  const text = words.slice(0, 5000);
+  const made = await voice.render({ text, lang: speechLang(text) });
+  if (signal.aborted) return '';
+  // The voice it was read with: Settings' choice, else PeerSky's default.
+  let model = '';
+  try {
+    const status = await voice.status();
+    const id = status?.chosen?.voice || status?.defaultVoice || '';
+    model = (await voice.voices()).find(v => v.id === id)?.name || '';
+  } catch {}
+  const media = cleanMedia({ id: mediaId(), kind: 'audio', prompt: text.slice(0, 120), seconds: made.seconds, model });
+  if (!isIncognito(sessionId)) await putMedia(media, made.wav, 'audio/wav').catch(() => {});
+  await showMedia(msgEl, media, made.wav);
+  return 'Audio: ' + (text.length > 120 ? text.slice(0, 117) + '…' : text);
+}
+
+// The last answer's words, for "read this aloud".
+function lastAnswerText(answerEl) {
+  const answers = [...messagesEl.querySelectorAll('.message.msg-assistant')].filter(m => m !== answerEl && !m._media);
+  const text = splitSources(bubbleText(answers.at(-1)?.querySelector('.msg-bubble'))).answer.trim();
+  return text && !isNotice(text) && !OWN_REPLIES.has(text) && !CANNOT.test(text) ? text : '';
+}
+
+// The question an answer is for: the last message sent before it.
+function lastQuestion(answerEl, chat = null) {
+  const users = (chat || [...messagesEl.querySelectorAll('.message')]).filter(m => m !== answerEl && m.dataset.role === 'user');
+  return bubbleText(users.at(-1)?.querySelector('.msg-bubble')).trim();
+}
+
+// What came before the question being asked: the last answer, the question
+// it answered, and the answer before that ('' where there is none).
+function lastTurns(chat) {
+  const text = (i) => (i >= 0 ? bubbleText(chat[i].querySelector('.msg-bubble')).trim() : '');
+  const back = (from, role) => {
+    for (let i = from; i >= 0; i--) if (chat[i].dataset.role === role) return i;
+    return -1;
+  };
+  const answer = back(chat.length - 1, 'assistant');
+  const before = back(answer - 1, 'user');
+  return { lastAnswer: text(answer), before: answer >= 0 ? text(before) : '', beforeAnswer: before >= 0 ? text(back(before - 1, 'assistant')) : '' };
+}
+
+// Whether the messages since the last answer carry files.
+function hasFreshFiles() {
+  const els = [...messagesEl.querySelectorAll('.message')];
+  let last = -1;
+  els.forEach((m, i) => { if (m.dataset.role === 'assistant' && bubbleText(m.querySelector('.msg-bubble'))) last = i; });
+  return els.slice(last + 1).some(m => m.dataset.role === 'user' && m._files?.length);
+}
+
+// Whether a message asks for a picture or audio, and whether a model here
+// can make it: { make: 'image' | 'audio' | null, can }. PeerSky reads it
+// with the AI mesh's askedToMake; an older PeerSky says nothing.
+async function intentOf(text) {
+  if (!text || typeof window._llmBridge?.intent !== 'function') return null;
+  try { return await window._llmBridge.intent(text); } catch { return null; }
+}
+
+// An ask for a picture or audio: made here when PeerSky can (a picture
+// model, a voice), else AI Chat's own answer saying what to get. Resolves
+// with the answer's text.
+async function makeIt(ask, { msgEl, thinking, signal, sessionId, question }) {
+  if (ask.make === 'image') {
+    if (ask.can !== true) return cannotText(ask.why) || NO_GENERATOR;
+    return makePicture(msgEl, thinking, ask.prompt || question, signal, sessionId, ask.where === 'mesh' ? 'mesh' : 'here');
+  }
+  if (ask.audio === 'music') return NO_MUSIC;
+  if (ask.can !== true) return cannotText(ask.why) || NO_VOICE;
+  const words = typeof ask.text === 'string' && ask.text.trim() ? ask.text : lastAnswerText(msgEl);
+  if (!words) return NOTHING_TO_READ;
+  return makeAudio(msgEl, thinking, words, signal, sessionId);
+}
+
 async function runInference() {
-  if (!window.llm) return;
-  activeInferSessionId = currentSessionId;
-  setBusy(true);
-  abortController = new AbortController();
+  if (!window._llmBridge?.chatStream) return;
+  const sessionId  = currentSessionId;
+  const controller = new AbortController();
+  const me = { sessionId, controller, msgEl: null, phase: 'waiting', reason: null };
+  run = me;
+  // Messages that waited for this answer are its own now.
+  for (const m of queued) markQueued(m, false);
+  queued = [];
+  updateSendButton();
+  // A Retry or an edit took the later messages away: keep that.
+  saveMsgsToLS();
 
-  const history = serializeMessages();
-  const memCtx  = await buildMemoryContext();
-  const msgs    = [{ role: 'system', content: SYSTEM_PROMPT + memCtx }, ...history];
-
-  activeInferMsgEl = addMessage('assistant', '', false);
-  const bubble = activeInferMsgEl.querySelector('.msg-bubble');
+  const builtin = modelMenu.builtin;
+  const model   = modelMenu.value;
+  // A question with files is about them, and search words written from it
+  // could carry part of a file to DuckDuckGo, so it is never searched.
+  const fresh   = hasFreshFiles();
+  // This chat's messages, before the answer joins them: what its request
+  // is built from, whichever chat is shown by then.
+  const chat   = [...messagesEl.querySelectorAll('.message')];
+  // The person's own plan or choice with too little said ("plan a hike
+  // trip"): the model asks one short question first (start.js asksFirst),
+  // and nothing is searched for until they have answered.
+  const turns = lastTurns(chat);
+  // The reply to that one question: it is answered now, never asked about
+  // again, and a place it names counts for the web and the map.
+  const answering = !fresh && answersAsk(turns);
+  const askFirst = !answering && asksFirst(lastQuestion(null, chat), { lastAnswer: turns.lastAnswer, files: fresh });
+  // With the globe on, the question goes as a web search: PeerSky's model
+  // decides whether the web would help, and searches only then.
+  const search  = web && searchAvailable() && !fresh && !askFirst;
+  // With it off, a question that clearly needs the web (news, weather,
+  // prices...) turns it on: PeerSky decides strictly (the AI mesh's
+  // webSearch strict).
+  const auto    = !search && searchAvailable() && !fresh && !askFirst;
+  me.msgEl = addMessage('assistant', '', false);
+  if (web && searchAvailable() && fresh) setWebNote(me.msgEl, 'files');
+  const msgEl  = me.msgEl;
+  const bubble = msgEl.querySelector('.msg-bubble');
   const thinking = document.createElement('span');
   thinking.className = 'msg-thinking';
-  thinking.textContent = 'Thinking\u2026';
+  // Which model answers and where, next to Thinking: "Thinking... · Qwen3.5
+  // 9B on Studio". The reasoning box says it too while it fills.
+  let label = '';
+  let summary = null;
+  // While it searches, its step shows in place of Thinking (web.js), and
+  // while it waits for another answer to finish, that (route.js waitText).
+  let stepWords = '';
+  let waitWords = '';
+  const showThinking = () => {
+    thinking.textContent = waitWords || stepWords || ('Thinking…' + (label ? ' · ' + label : ''));
+  };
+  // No words for a while: a quiet note under Thinking, gone once words come.
+  let slowTimer = 0;
+  const hideSlow = () => {
+    clearTimeout(slowTimer);
+    slowTimer = 0;
+    msgEl.querySelector('.msg-slow')?.remove();
+  };
+  const armSlow = (ms) => {
+    // Another server than the built-in engine may not be on the person's devices.
+    if (!builtin) return;
+    clearTimeout(slowTimer);
+    slowTimer = setTimeout(() => {
+      if (started || waitWords || !thinking.isConnected || msgEl.querySelector('.msg-slow')) return;
+      const note = document.createElement('div');
+      note.className = 'msg-slow';
+      note.textContent = SLOW_NOTE;
+      thinking.after(note);
+    }, ms);
+  };
+  // While it runs: the devices running it and the memory each holds for
+  // it, "MacBook 3.1 GB · Studio 5.2 GB", under the answer.
+  const showDevices = (text) => {
+    let line = msgEl.querySelector('.msg-run');
+    if (!text) { line?.remove(); return; }
+    if (!line) {
+      line = document.createElement('div');
+      line.className = 'msg-run';
+      msgEl.querySelector('.msg-bubble').after(line);
+    }
+    line.textContent = text;
+  };
+  const setLabel = (text) => {
+    label = text || '';
+    showThinking();
+    if (summary && msgEl.querySelector('.msg-reasoning.live')) summary.textContent = 'Thinking' + (label ? ' · ' + label : '');
+  };
+  // What PeerSky said last, until it says for this question.
+  setLabel(runLabel(cleanRoute(modelInfo?.route), modelInfo?.route));
   bubble.appendChild(thinking);
-  setInferBadge(activeInferSessionId, true);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  setInferBadge(sessionId, true);
+  followDown();
 
+  // The answer as it comes, with <think> when a server sends its reasoning
+  // inside the answer, and the reasoning it sends apart.
   let assistantContent = '';
-  try {
-    for await (const chunk of window.llm.chat({ messages: msgs })) {
-      if (abortController.signal.aborted) break;
-      assistantContent += chunk?.content || '';
-      bubble.textContent = assistantContent;
-      if (activeInferSessionId === currentSessionId) messagesEl.scrollTop = messagesEl.scrollHeight;
+  let chunkReasoning   = '';
+  let reasoning = null;
+  let route     = null;
+  let started   = false;
+  let stream    = null;
+  let frame     = 0;
+  let failed    = false;
+  // A picture or audio made here, or AI Chat's own answer to such an ask.
+  let made      = false;
+  // Stopped for writing the same thing over and over (repeat.js).
+  let repeated  = false;
+  let checkedAt = 0;
+  let savedAt   = Date.now();
+  // Voice mode listening to this answer, and how much of it it has.
+  const tap     = voiceTap;
+  let tapped    = 0;
+  // The search's steps, and the sources the answer cites.
+  let searching = null;
+  let sources   = [];
+  // Whether web search turned itself on for this answer.
+  let turnedOn  = false;
+  // A map for a question about a place, asked for once web search is on.
+  let mapAsked  = false;
+  const question = lastQuestion(msgEl, chat);
+  const askMap = () => {
+    if (mapAsked || typeof window._llmBridge?.webMap !== 'function') return;
+    mapAsked = true;
+    Promise.resolve(window._llmBridge.webMap(question, { reply: answering })).then(async (map) => {
+      if (!map || (controller.signal.aborted && me.reason === 'restart') || !showMap(msgEl, map)) return;
+      await keepMap(msgEl, map, sessionId);
+      // The answer was saved before its map came: saved again with it.
+      if (run !== me && sessionId === currentSessionId && msgEl.isConnected) saveMsgsToLS();
+    }).catch(() => {});
+  };
+  const endLive = () => {
+    const details = msgEl.querySelector('.msg-reasoning');
+    if (!details?.classList.contains('live')) return;
+    details.classList.remove('live');
+    if (summary) summary.textContent = 'Thinking';
+  };
+  // Drawn at most once a frame: the markdown is drawn whole each time. The
+  // list follows the answer down only while it is at the bottom, so it can
+  // be scrolled up to read meanwhile.
+  // live: drawn while the answer still comes (setBubble).
+  const draw = (live = false) => {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    const { thought, answer } = splitThink(assistantContent);
+    const shown = [chunkReasoning, thought].filter(Boolean).join('\n');
+    if (shown) {
+      if (!reasoning) {
+        reasoning = addReasoning(msgEl, label);
+        summary = msgEl.querySelector('.msg-reasoning summary');
+      }
+      if (reasoning.data !== shown) reasoning.data = shown;
     }
-    if (assistantContent) await saveToMemory('assistant', assistantContent, activeInferSessionId);
-  } catch (err) {
-    bubble.textContent = abortController.signal.aborted
-      ? (assistantContent || '\u2715 Cancelled')
-      : '\u26A0\uFE0F ' + (err.message || String(err));
-  } finally {
-    setBusy(false);
-    abortController = null;
-    setInferBadge(activeInferSessionId, false);
-    if (activeInferSessionId === currentSessionId) {
+    if (answer) {
+      setBubble(bubble, withSources(answer, sources), true, live);
+      endLive();
+    }
+    if (sessionId === currentSessionId) followDown();
+    // Kept as it comes, so a page closed or refreshed meanwhile has what
+    // was written (messageRecord marks it stopped).
+    if (live && sessionId === currentSessionId && Date.now() - savedAt > 3000) {
+      savedAt = Date.now();
       saveMsgsToLS();
-    } else {
-      try {
-        const existing = JSON.parse(localStorage.getItem(`${LS_MSGS}-${activeInferSessionId}`) || '[]');
-        const finalContent = assistantContent || bubble.textContent;
-        if (finalContent) existing.push({ role: 'assistant', content: finalContent });
-        localStorage.setItem(`${LS_MSGS}-${activeInferSessionId}`, JSON.stringify(existing));
-      } catch {}
     }
-    activeInferSessionId = null;
-    activeInferMsgEl = null;
+  };
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(() => draw(true)); };
+  // Stop ends the stream in PeerSky at once, not at the next token.
+  const stop = () => stream?.close();
+  controller.signal.addEventListener('abort', stop, { once: true });
+  if (search) askMap();
+  try {
+    // An ask for a picture or audio: a text model can't make either, so
+    // AI Chat answers itself, with no model and no PeerSky docs.
+    const ask = await untilStop(intentOf(question), controller.signal);
+    const kind = ask?.make === 'image' || ask?.make === 'audio' ? ask.make : null;
+    if (kind && !controller.signal.aborted) {
+      // Made here, or AI Chat's own answer: the model is not asked.
+      assistantContent = await makeIt(ask, { msgEl, thinking, signal: controller.signal, sessionId, question });
+      made = true;
+      started = true;
+    }
+    // From here no words for a while brings the slow note.
+    if (!made) armSlow(slowAfter({ lastWordsAt: lastWords.at, sameModel: lastWords.model === model }));
+    const info = made ? null : await infoFor();
+    // The model and where it runs, at once: the one picked in the menu, or
+    // with Automatic the one PeerSky plans for a question, until the
+    // answer's route names the one it took.
+    if (!made && !route) {
+      setLabel(runLabel(cleanRoute(info?.route), info?.route));
+      showDevices(devicesText(cleanRoute(info?.route)));
+    }
+    const memCtx  = made ? '' : await buildMemoryContext(sessionId, info?.contextTokens);
+    const request = made ? null : await buildRequest(SYSTEM_PROMPT + memCtx + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
+    if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
+    if (request?.empty) throw new Error(NOTHING_FIT);
+    if (request && !controller.signal.aborted) {
+      const args = { messages: request.messages };
+      // Another server than the built-in engine answers with its own model.
+      if (builtin) args.model = model;
+      if (auto) args.strict = true;
+      // The question this one replies to: with the globe off, a reply
+      // naming a place is searched as "plan a day hike near Pune" would be.
+      if (answering && (search || auto)) args.about = turns.before.slice(0, 400);
+      const opening = openChatStream(args, search || auto);
+      // Stopped before PeerSky handed the stream over: close it when it does.
+      opening.then(s => { if (controller.signal.aborted) s.close(); }, () => {});
+      stream = await untilStop(opening, controller.signal);
+    }
+    while (stream && !controller.signal.aborted) {
+      const step = await untilStop(stream.next(), controller.signal);
+      if (!step || step.done) break;
+      const chunk = typeof step.value === 'string' ? { content: step.value } : (step.value || {});
+      // A web search's steps come first, then its sources, then the answer.
+      // Until the answer itself comes, a message sent now starts it over.
+      if (chunk.search && typeof chunk.search === 'object') {
+        // A question sent with the globe off that PeerSky found needs the
+        // web: the globe goes on, for this and the next questions, and the
+        // answer says so.
+        if (auto && chunk.search.step === 'searching' && !turnedOn) {
+          turnedOn = true;
+          if (!web) setWeb(true);
+          setWebNote(msgEl, 'auto');
+          askMap();
+        }
+        searching = searchStep(searching, chunk.search);
+        stepWords = stepText(searching);
+        showThinking();
+        // A search step is news: the wait counts from here.
+        hideSlow();
+        armSlow(SLOW_AFTER);
+        // The pages show while they are read, before the answer starts.
+        if (chunk.search.step === 'reading' && Array.isArray(chunk.search.sources)) showSources(bubble, chunk.search.sources);
+        if (searching.done) {
+          sources = searching.done.sources;
+          setWebNote(msgEl, noteReason(searching.done) || (turnedOn ? 'auto' : null));
+          showSources(bubble, sources);
+        }
+        continue;
+      }
+      // It waits for another answer to finish, or for a busy device:
+      // { reason, ahead }, then false once it no longer waits.
+      if ('waiting' in chunk) {
+        waitWords = chunk.waiting ? waitText(chunk.waiting) : '';
+        showThinking();
+        // The waiting line says why it takes long; once it is over, the
+        // wait counts again.
+        hideSlow();
+        if (!chunk.waiting) armSlow(SLOW_AFTER);
+      }
+      // Before the answer starts: the model and devices planned for this
+      // very chat, which with Automatic may not be the ones a short
+      // question would get. The Thinking line names them from here.
+      if (chunk.planned && typeof chunk.planned === 'object') {
+        if (!route) {
+          const planned = cleanRoute(chunk.planned);
+          setLabel(runLabel(planned, chunk.planned));
+          showDevices(devicesText(planned));
+        }
+        continue;
+      }
+      // The first delta says where the answer runs (newer PeerSky only).
+      if (chunk.route && !route) {
+        route = cleanRoute(chunk.route);
+        // One name for the model in the Thinking line, the answer's label
+        // and the model menu.
+        const named = routeModelName(route, chunk.route, { picked: pickedName(), entries: modelMenu.entries });
+        if (named) route.model = named;
+        setMessageRoute(msgEl, route);
+        modelInfo = { ...(modelInfo || {}), route: chunk.route };
+        waitWords = '';
+        setLabel(runLabel(route, chunk.route));
+        showDevices(devicesText(route));
+        if (!started && !msgEl.querySelector('.msg-slow')) armSlow(SLOW_AFTER);
+      }
+      // The device running the answer stopped, and another one carries it
+      // on from where it was. Nothing of the answer is lost or said twice.
+      if (chunk.recovered && typeof chunk.recovered === 'object' && route) {
+        const name = String(chunk.recovered.toName || '').slice(0, 64);
+        route = { ...route, continued: [...(route.continued || []), name].slice(-4) };
+        setMessageRoute(msgEl, route);
+      }
+      const thought = reasoningOf(chunk);
+      const text    = typeof chunk.content === 'string' ? chunk.content : '';
+      if (!thought && !text) continue;
+      // The Thinking placeholder stays until the model says something, its
+      // reasoning included.
+      if (!started) {
+        started = true;
+        thinking.remove();
+        hideSlow();
+        lastWords = { at: Date.now(), model };
+      }
+      chunkReasoning += thought;
+      assistantContent += text;
+      const parts = splitThink(assistantContent);
+      // Whether the model has begun the answer itself, for messages sent now.
+      if (me.phase !== 'writing') {
+        me.phase = phaseAfter(me.phase, { reasoning: chunkReasoning || parts.thought, answer: parts.answer });
+      }
+      // Voice mode speaks the answer as it comes.
+      if (tap && parts.answer.length > tapped) { tap.delta(parts.answer.slice(tapped)); tapped = parts.answer.length; }
+      // A model that writes the same thing over and over is stopped, its
+      // first copy kept (repeat.js).
+      const looked = parts.answer.length + chunkReasoning.length;
+      if (looked - checkedAt >= 24) {
+        checkedAt = looked;
+        const inAnswer = repeatCut(parts.answer);
+        const inThought = inAnswer ? null : repeatCut(chunkReasoning || parts.thought);
+        if (inAnswer || inThought) {
+          repeated = true;
+          if (inAnswer) assistantContent = (parts.thought ? '<think>' + parts.thought + '</think>' : '') + parts.answer.slice(0, inAnswer.at);
+          else if (chunkReasoning) chunkReasoning = chunkReasoning.slice(0, inThought.at);
+          else assistantContent = '<think>' + parts.thought.slice(0, inThought.at) + '</think>';
+          break;
+        }
+      }
+      schedule();
+    }
+    stop();
+    thinking.remove();
+    draw();
+    const answer = splitThink(assistantContent).answer;
+    tap?.end({ answer, aborted: controller.signal.aborted });
+    if (repeated) setStopped(msgEl);
+    // Stopped before any words: a quiet note with Retry, no message.
+    if (!answer.trim() && controller.signal.aborted) {
+      setBubble(bubble, '');
+      setStopped(msgEl, 'stop');
+    } else if (controller.signal.aborted && me.reason !== 'restart' && !repeated) {
+      // Stopped part way: what was written stays, and says it was stopped.
+      setStopped(msgEl, 'stop');
+    } else if (!answer.trim()) {
+      // A thinking model can run out of tokens before it answers: say so
+      // rather than leave an empty bubble.
+      setBubble(bubble, '✕ No answer');
+    }
+    // With Automatic, the model that answered, which the route names. The
+    // sources go with it, as a list after the answer.
+    if (answer.trim()) await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: msgEl._media?.model || route?.model || modelName(), route, web: msgEl._webNote });
+  } catch (err) {
+    stop();
+    thinking.remove();
+    draw();
+    const answer = splitThink(assistantContent).answer;
+    tap?.end({ answer, aborted: controller.signal.aborted, failed: !controller.signal.aborted });
+    // Stopped by the person, or by PeerSky because the page was closed or
+    // refreshed ("Stopped" comes back for the read that was waiting): what
+    // was written stays, with a quiet note and Retry. Never a warning.
+    if (controller.signal.aborted || errorText(err) === 'Stopped') {
+      setBubble(bubble, answer.trim() ? withSources(answer, sources) : '', true);
+      if (me.reason !== 'restart') setStopped(msgEl, 'stop');
+    } else { failed = true; showError(msgEl, errorText(err)); }
+  } finally {
+    controller.signal.removeEventListener('abort', stop);
+    hideSlow();
+    showDevices('');
+    endLive();
+    if (run === me) run = null;
+    setInferBadge(sessionId, false);
+    if (me.reason === 'restart') {
+      // It starts over with the messages sent before it wrote anything:
+      // now, or when the person comes back to a chat left meanwhile.
+      msgEl.remove();
+      if (sessionId === currentSessionId) runInference();
+      else if (shelf.peek(sessionId)?.els) {
+        const els = shelf.peek(sessionId).els.filter(m => m !== msgEl);
+        let last = -1;
+        els.forEach((m, i) => { if (m.dataset.role === 'assistant') last = i; });
+        shelf.keep(sessionId, { els, queued: els.slice(last + 1).filter(m => m.dataset.role === 'user') });
+      }
+    } else {
+      if (sessionId === currentSessionId) saveMsgsToLS();
+      else saveAnswerTo(sessionId, msgEl);
+      // The messages sent while it was written get the next answer,
+      // together: now, or in a chat left meanwhile when the person comes
+      // back to it (enterChat).
+      if (queued.length && !failed && me.reason !== 'stop' && sessionId === currentSessionId) {
+        runInference();
+      } else if (queued.length && !failed && me.reason !== 'stop' && !isIncognito(sessionId) && shelf.peek(sessionId)) {
+        shelf.keep(sessionId, { queued });
+        queued = [];
+      } else {
+        for (const m of queued) markQueued(m, false);
+        queued = [];
+      }
+      // A chat finished in the background is drawn from its saved copy next
+      // time, unless messages still wait in it.
+      if (sessionId !== currentSessionId && !shelf.peek(sessionId)?.queued.length) shelf.keep(sessionId, { els: null });
+      loadSidebar();
+    }
+    updateSendButton();
   }
+}
+
+// A chat stream read through the bridge, so Stop can end it right away. The
+// iterator window.llm.chat returns runs its return() only after the next
+// token, so a Stop while a model loads or reads a long prompt kept it busy.
+// Every PeerSky with window.llm has these bridge calls: window.llm uses them.
+async function openChatStream(args, search = false) {
+  const bridge = window._llmBridge;
+  const id = await (search ? bridge.searchStream(args) : bridge.chatStream(args));
+  let closed = false;
+  return {
+    next: () => bridge.iteratorNext(id),
+    close() {
+      if (closed) return;
+      closed = true;
+      // Sent at once, so it still goes out while the page unloads.
+      try { Promise.resolve(bridge.iteratorReturn(id)).catch(() => {}); } catch {}
+    }
+  };
+}
+
+// What the promise gives, or null as soon as Stop is pressed. A value still on
+// its way is dropped.
+function untilStop(promise, signal) {
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+// What a thinking model says before its answer. llama.cpp sends it as
+// reasoning_content, some servers as reasoning.
+function reasoningOf(chunk) {
+  if (typeof chunk.reasoning_content === 'string') return chunk.reasoning_content;
+  if (typeof chunk.reasoning === 'string') return chunk.reasoning;
+  return '';
+}
+
+// The reasoning, folded away above the answer. It is shown only: Copy, the
+// saved chat and the next request all take the answer alone. While it fills,
+// its summary says which model is thinking.
+function addReasoning(msgEl, label = '') {
+  const details = document.createElement('details');
+  details.className = 'msg-reasoning live';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Thinking' + (label ? ' · ' + label : '');
+  const body = document.createElement('div');
+  body.className = 'msg-reasoning-text';
+  const text = document.createTextNode('');
+  body.appendChild(text);
+  details.append(summary, body);
+  msgEl.querySelector('.msg-bubble').before(details);
+  return text;
+}
+
+// The message PeerSky wrote, without what Electron puts around an error from
+// the main process ("Error invoking remote method 'llm-iterate-next': Error: ").
+function errorText(err) {
+  const msg = String(err?.message || err || 'Something went wrong');
+  return msg.replace(/^Error invoking remote method '[^']*': /, '').replace(/^[A-Za-z]*Error: /, '');
+}
+
+// Errors that the AI settings fix: no model chosen yet, AI turned off, or
+// the device running the model left and none here has it.
+function needsSettings(text) {
+  return /^(No model yet|LLM API is disabled|The device running this model left)/.test(text);
+}
+
+function showError(msgEl, text) {
+  setBubble(msgEl.querySelector('.msg-bubble'), '\u26A0\uFE0F ' + text);
+  if (needsSettings(text)) addSettingsLink(msgEl);
+}
+
+function addSettingsLink(msgEl) {
+  if (msgEl.querySelector('.msg-settings-link')) return;
+  const a = document.createElement('a');
+  a.className = 'msg-settings-link';
+  a.href = 'peersky://settings/llm';
+  a.textContent = 'Open AI/LLM settings';
+  msgEl.querySelector('.msg-bubble').after(a);
 }
 
 function setInferBadge(sessionId, on) {
@@ -725,10 +2660,23 @@ function setInferBadge(sessionId, on) {
   if (item) item.classList.toggle('generating', on);
 }
 
-async function saveToMemory(role, content, sessionId = currentSessionId) {
-  if (!memoryEnabled || !window.llmMemory) return;
+function modelName() {
+  return String(modelInfo?.model || '').slice(0, 128);
+}
+
+async function saveToMemory(role, content, sessionId = currentSessionId, { model = modelName(), route = null, files = null, web = null } = {}) {
+  // An incognito chat writes nothing to memory.
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return;
+  const entry = { appId: APP_ID, sessionId, role, content, model, ts: new Date().toISOString() };
+  const meta = {};
+  if (route) meta.route = route;
+  // A question keeps the names of its files, not what is in them.
+  if (files?.length) meta.files = files.slice(0, 50).map(name => String(name).slice(0, 200));
+  // Why the web search behind an answer found nothing to read.
+  if (web) meta.web = web;
+  if (Object.keys(meta).length) entry.meta = meta;
   try {
-    await window.llmMemory.add({ appId: APP_ID, sessionId, role, content, model: '', ts: new Date().toISOString() });
+    await window.llmMemory.add(entry);
   } catch {}
 }
 

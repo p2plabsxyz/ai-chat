@@ -1,0 +1,126 @@
+// Where an answer runs, in the words AI Chat shows: the model, the device
+// or devices, and the memory each holds for it. Routes come from PeerSky
+// (the AI mesh's plan and the first chunk of an answer) and from storage.
+// Only names leave here, never a device's key.
+
+// A route as the labels use it: device names only, never the devices' keys.
+// Stages come as { id, name, layers } from PeerSky and as names from storage.
+export function cleanRoute (route) {
+  if (!route || typeof route !== 'object') return null
+  const stages = (Array.isArray(route.stages) ? route.stages : [])
+    .map((s) => String((typeof s === 'string' ? s : s?.name) || '').slice(0, 64))
+  const out = {
+    mode: route.mode === 'pipeline' ? 'pipeline' : 'delegate',
+    executorName: String(route.executorName || '').slice(0, 64),
+    local: route.local === true,
+    // A stranger's device on the public mesh, which sends no name of its own.
+    public: route.public === true,
+    stages
+  }
+  // With Automatic the mesh picked the model for the question: its name, from
+  // the route's choice (PeerSky) or as storage kept it.
+  const picked = route.choice && typeof route.choice === 'object' ? route.choice.model : null
+  const model = String((picked && (picked.name || picked.alias)) || (typeof route.model === 'string' ? route.model : '')).trim().slice(0, 128)
+  if (model) out.model = model
+  // A mixture of experts too big for the devices' memory: the device that
+  // runs it reads experts from its disk, so the answer comes slowly.
+  if (route.storage === true) out.storage = true
+  // The devices that carried the answer on, each after the one before stopped.
+  if (Array.isArray(route.continued) && route.continued.length) {
+    out.continued = route.continued.slice(-4).map((name) => String(name || '').slice(0, 64))
+  }
+  // The devices that run it and the memory each holds for it, by name only.
+  const devices = (Array.isArray(route.devices) ? route.devices : []).slice(0, 8)
+    .filter((d) => d && typeof d === 'object')
+    .map((d) => ({ name: String(d.name || '').slice(0, 64), bytes: Number.isFinite(d.bytes) && d.bytes > 0 ? Math.round(d.bytes) : 0, self: d.self === true }))
+  if (devices.length) out.devices = devices
+  return out
+}
+
+export function isSplit (route) {
+  return route.mode === 'pipeline' && route.stages.length > 1
+}
+
+// Whether prompts leave this computer. A split keeps the text here but sends
+// what the model makes of it to the other devices.
+export function leavesComputer (route) {
+  return !!route && (!route.local || isSplit(route))
+}
+
+// "on this computer", "on Studio Mac", "split across 3 devices",
+// "on the public mesh"
+export function whereText (route) {
+  if (route.public) return 'on the public mesh'
+  if (isSplit(route)) return `split across ${route.stages.length} devices`
+  if (route.local) return 'on this computer'
+  return `on ${route.executorName || 'another device'}`
+}
+
+// The same for an answer's label, after "Assistant": "Studio Mac".
+export function routeLabel (route) {
+  if (route.public) return 'Public mesh'
+  if (isSplit(route)) return `Split across ${route.stages.length} devices`
+  if (route.local) return 'This computer'
+  return route.executorName || 'Another device'
+}
+
+// The devices of a split, by name.
+export function stageNames (route) {
+  return isSplit(route) ? route.stages.filter(Boolean).join(', ') : ''
+}
+
+const GB = 1024 ** 3
+
+/**
+ * The devices running an answer and the memory each uses for it, said as
+ * memory so nobody reads it as the model's size: "MacBook · 3.1 GB memory
+ * in use", or with several "Memory in use: MacBook 3.1 GB · Studio 5.2 GB".
+ * '' when the route names none.
+ */
+export function devicesText (route) {
+  const list = (Array.isArray(route?.devices) ? route.devices : []).filter((d) => d.bytes > 0)
+    .map((d) => ({ name: d.name || (d.self ? 'This computer' : 'Another device'), size: `${(d.bytes / GB).toFixed(1)} GB` }))
+  if (list.length === 0) return ''
+  if (list.length === 1) return `${list[0].name} \u00B7 ${list[0].size} memory in use`
+  return 'Memory in use: ' + list.map((d) => `${d.name} ${d.size}`).join(' \u00B7 ')
+}
+
+/**
+ * The model an answer runs on, by one name everywhere: the name the model
+ * menu gives it (what the person picks from), else the route's own, else
+ * the one picked in the menu.
+ * @param {object|null} route cleanRoute's
+ * @param {object|null} raw The route as PeerSky sent it, with its choice.
+ * @param {{ picked?: string, entries?: Array<{ id: string, name: string }> }} menu
+ */
+export function modelName (route, raw = null, { picked = '', entries = [] } = {}) {
+  const chosen = raw?.choice?.model?.id
+  const listed = chosen ? entries.find((e) => e.id === chosen)?.name : ''
+  return listed || route?.model || picked || ''
+}
+
+/**
+ * The model and where it runs, after Thinking: "Qwen3.5 9B on Studio".
+ * With Automatic the route's choice names the model, by the name the model
+ * menu gives it. Before any route, the model picked in the menu.
+ * @param {object|null} route cleanRoute's
+ * @param {object|null} raw The route as PeerSky sent it, with its choice.
+ * @param {{ picked?: string, entries?: Array<{ id: string, name: string }>, builtin?: boolean }} menu
+ */
+export function labelFor (route, raw = null, { picked = '', entries = [], builtin = true } = {}) {
+  const name = modelName(route, raw, { picked, entries })
+  if (!route) return name || (builtin ? 'Automatic' : '')
+  const where = whereText(route)
+  return name ? `${name} ${where}` : where.charAt(0).toUpperCase() + where.slice(1)
+}
+
+/**
+ * The Thinking line while an answer waits its turn, or '' once it does not:
+ * { reason: 'memory' | 'busy', ahead } as PeerSky passes it on.
+ */
+export function waitText (waiting) {
+  if (!waiting || typeof waiting !== 'object') return ''
+  if (waiting.reason === 'busy') return 'Waiting: your devices are busy\u2026'
+  const ahead = Number.isInteger(waiting.ahead) && waiting.ahead > 0 ? ` (${waiting.ahead} ahead)` : ''
+  return `Waiting for another answer to finish\u2026${ahead}`
+}

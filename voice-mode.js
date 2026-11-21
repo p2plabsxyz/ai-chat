@@ -1,0 +1,578 @@
+// Voice mode: a calm full view over the chat where the person talks and AI
+// Chat talks back. It listens, writes down what was said, asks the model
+// the way a typed question goes (web search as set), and reads the answer
+// aloud a sentence at a time as it streams. Talking while it speaks stops
+// it and it listens. Everything runs on this computer: speech to text, voice
+// detection and the voice are PeerSky's (src/llm/voice).
+//
+// The circle follows how loud the person is while it listens, and how loud
+// the answer is while it speaks; it breathes slowly while it thinks.
+
+import { Mic, Player, RATE, SentenceFeed, speechLang } from './voice.js'
+
+// Voice detection gets the microphone a quarter second at a time.
+const FEED_SAMPLES = Math.round(RATE * 0.25)
+// Talking this many feeds in a row while it speaks stops it.
+const INTERRUPT_FEEDS = 2
+// PCM kept for what is being said, at most.
+const KEEP_SAMPLES = RATE * 40
+
+export const VOICE_SETUP = 'Voice mode needs a speech to text model and a voice on this computer. Get them in Settings > AI / LLMs, under Voice.'
+
+/**
+ * What voice mode needs that is not here yet, from PeerSky's voice status:
+ * [] when it can start. Kinds: 'stt', 'tts', or 'engine' when this computer
+ * or build has no voice at all. Voice detection ships with PeerSky.
+ */
+export function missingForVoice (status) {
+  if (!status || status.available !== true) return ['engine']
+  const has = (kind) => (status.packs || []).some((p) => p.installed && p.kind === kind)
+  const missing = []
+  if (!has('stt')) missing.push('stt')
+  if (!has('tts')) missing.push('tts')
+  return missing
+}
+
+/**
+ * What the setup note says: only what is missing. With `message`, PeerSky's
+ * own words for a computer that cannot do voice at all ("Voice needs macOS
+ * 15 or later. Update macOS to use it.").
+ */
+export function voiceSetupText (missing, message = '') {
+  const list = Array.isArray(missing) ? missing : []
+  if (list.includes('engine')) {
+    const why = typeof message === 'string' ? message.trim().slice(0, 200) : ''
+    return why || 'Voice mode does not run on this computer. Settings > AI / LLMs says why, under Voice.'
+  }
+  const stt = list.includes('stt')
+  const tts = list.includes('tts')
+  if (stt && tts) return VOICE_SETUP
+  if (stt) return 'Voice mode needs a speech to text model on this computer. Get one in Settings > AI / LLMs, under Voice.'
+  if (tts) return 'Voice mode needs a voice on this computer. Get one in Settings > AI / LLMs, under Voice.'
+  return ''
+}
+
+/** "148 MB", "1.2 GB" */
+export function sizeText (bytes) {
+  const n = Number(bytes)
+  if (!(n > 0)) return ''
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`
+  return `${Math.max(1, Math.round(n / 1024 ** 2))} MB`
+}
+
+/**
+ * What voice mode offers to download right there when something is missing:
+ * the speech to text model PeerSky recommends for this computer and its
+ * default voice, only the ones not here yet. null when nothing is missing,
+ * this computer cannot do voice, or PeerSky names no pack to get.
+ * @param {object} status PeerSky's voice status.
+ * @returns {{ packs: Array<{ id: string, kind: string, name: string, bytes: number }>, bytes: number, label: string, lines: string[] } | null}
+ */
+export function voiceDownloadPlan (status) {
+  const missing = missingForVoice(status)
+  if (!missing.length || missing.includes('engine')) return null
+  const all = Array.isArray(status.packs) ? status.packs : []
+  const packs = []
+  for (const kind of missing) {
+    const id = status.recommended?.[kind]
+    const pack = all.find((p) => p && p.id === id && p.kind === kind && !p.installed)
+    if (!pack || typeof pack.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(pack.id)) return null
+    packs.push({ id: pack.id, kind, name: String(pack.name || pack.title || pack.id).slice(0, 80), bytes: Number(pack.bytes) > 0 ? Number(pack.bytes) : 0 })
+  }
+  const bytes = packs.reduce((n, p) => n + p.bytes, 0)
+  const size = sizeText(bytes)
+  return {
+    packs,
+    bytes,
+    label: size ? `Download voice (${size})` : 'Download voice',
+    lines: packs.map((p) => `${p.kind === 'stt' ? 'Speech to text' : 'Voice'}: ${p.name}${p.bytes ? ` (${sizeText(p.bytes)})` : ''}`)
+  }
+}
+
+/** How far a download of several packs is, 0 to 1: `done` bytes of packs already here, plus this one's. */
+export function downloadShare (plan, done, progress) {
+  if (!plan?.bytes) return 0
+  const now = Number(progress?.received) > 0 ? Number(progress.received) : 0
+  return Math.max(0, Math.min(1, (done + now) / plan.bytes))
+}
+
+/** The words under the circle for a state. */
+export function stateText (state) {
+  return {
+    starting: 'Starting…',
+    listening: 'Listening…',
+    hearing: 'Listening…',
+    thinking: 'Thinking…',
+    speaking: 'Speaking…',
+    muted: 'Microphone off',
+    setup: 'Voice is not set up yet',
+    downloading: 'Getting voice…'
+  }[state] || ''
+}
+
+/** Text worth sending: words, not a cough written down as "(cough)". */
+export function heardWords (text) {
+  const s = String(text ?? '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
+  return /[\p{L}\p{N}]/u.test(s) && s.length >= 2 ? s : ''
+}
+
+function el (tag, cls, text) {
+  const node = document.createElement(tag)
+  if (cls) node.className = cls
+  if (text) node.textContent = text
+  return node
+}
+
+/**
+ * @param {object} hooks
+ * @param {HTMLElement} hooks.root Where the view goes (the chat panel).
+ * @param {() => object|null} hooks.voice PeerSky's voice calls.
+ * @param {(text: string) => Promise} hooks.send Sends a question as typed.
+ * @param {() => void} hooks.stopAnswer Stops the answer on its way.
+ * @param {() => Promise} hooks.whenIdle Resolves once no answer is on its way.
+ * @param {(tap: object|null) => void} hooks.setTap Hears each answer as it comes.
+ * @param {(text: string, options?: object) => void} hooks.say A short line to the person.
+ */
+export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setTap, say = () => {} }) {
+  let view = null
+  let open = false
+  let state = 'starting'
+  let mic = null
+  let player = null
+  let session = null
+  let muted = false
+  let heardLang = ''
+  // What the microphone gave, since listening began: chunks with where
+  // each starts, in samples, as voice detection counts them.
+  let chunks = []
+  let fed = 0
+  let batch = []
+  let batchLength = 0
+  let feeding = Promise.resolve()
+  let talking = 0
+  // The answer being spoken: its sentences in line, and whether it ended.
+  let speech = null
+  let level = 0
+  let frame = 0
+  let onKey = null
+
+  const parts = {}
+
+  function build () {
+    view = el('div', 'voice-mode')
+    view.setAttribute('role', 'dialog')
+    view.setAttribute('aria-modal', 'true')
+    view.setAttribute('aria-label', 'Voice mode')
+    const top = el('div', 'vm-top')
+    top.append(el('span', 'vm-title', 'Voice mode'), el('span', 'vm-hint', 'Esc to end'))
+    const stage = el('div', 'vm-stage')
+    parts.orb = el('div', 'vm-orb')
+    parts.orb.setAttribute('aria-hidden', 'true')
+    parts.orb.appendChild(el('div', 'vm-orb-core'))
+    parts.state = el('div', 'vm-state')
+    parts.state.setAttribute('role', 'status')
+    parts.state.setAttribute('aria-live', 'polite')
+    stage.append(parts.orb, parts.state)
+    const captions = el('div', 'vm-captions')
+    parts.heard = el('p', 'vm-heard')
+    parts.said = el('p', 'vm-said')
+    parts.setup = el('p', 'vm-setup')
+    parts.setup.hidden = true
+    captions.append(parts.heard, parts.said, parts.setup)
+    const controls = el('div', 'vm-controls')
+    parts.mute = button('Mute', './assets/svg/mic-off.svg', () => setMuted(!muted))
+    parts.stop = button('Stop', './assets/svg/stop.svg', () => interrupt())
+    parts.end = button('End', './assets/svg/x.svg', () => close())
+    parts.end.classList.add('vm-end')
+    controls.append(parts.mute, parts.stop, parts.end)
+    view.append(top, stage, captions, controls)
+    root.appendChild(view)
+  }
+
+  function button (label, icon, onclick) {
+    const b = el('button', 'vm-btn')
+    b.type = 'button'
+    b.setAttribute('aria-label', label)
+    b.title = label
+    const i = el('span', 'icon')
+    i.setAttribute('aria-hidden', 'true')
+    i.style.setProperty('--icon', `url(${icon})`)
+    b.append(i, el('span', 'vm-btn-text', label))
+    b.addEventListener('click', onclick)
+    return b
+  }
+
+  function setState (next) {
+    state = next
+    if (!view) return
+    view.dataset.state = next
+    parts.state.textContent = stateText(next)
+    parts.stop.disabled = !(next === 'speaking' || next === 'thinking')
+  }
+
+  // The circle follows the level, eased so it does not jitter.
+  function animate () {
+    const target = state === 'speaking' ? (player?.level ?? level) : (state === 'listening' || state === 'hearing') && !muted ? level : 0
+    const current = Number(view?.style.getPropertyValue('--level') || 0)
+    const eased = current + (target - current) * 0.35
+    view?.style.setProperty('--level', eased.toFixed(3))
+    frame = open ? requestAnimationFrame(animate) : 0
+  }
+
+  async function start () {
+    const v = voice()
+    let status = null
+    try { status = await v?.status() } catch {}
+    const missing = missingForVoice(status)
+    if (missing.length) {
+      showSetup(status, missing)
+      return
+    }
+    parts.setup.hidden = true
+    parts.mute.disabled = false
+    // Speech to text loads its model on first use, which takes a while the
+    // first time: it loads now, on half a second of silence, while the
+    // microphone starts.
+    Promise.resolve(v.transcribe({ pcm: new Int16Array(RATE / 2).buffer, language: 'en' })).catch(() => {})
+    player = new Player({
+      onLevel: (l) => { if (player) player.level = l },
+      onIdle: () => { if (speech?.ended && !speech.queue.length && !speech.busy) finishSpeaking() }
+    })
+    mic = new Mic({
+      onLevel: (l) => { level = l },
+      onChunk: (pcm) => hear(pcm)
+    })
+    try {
+      await mic.start()
+    } catch (err) {
+      say('Voice mode could not use the microphone.' + (err?.name === 'NotAllowedError' ? ' Allow it for AI Chat in the site panel by the address bar.' : ''), { long: true })
+      close()
+      return
+    }
+    if (!open) { mic.stop(); return }
+    try {
+      session = (await v.listenStart({ minSilence: 0.7, minSpeech: 0.25, maxSpeech: 30 })).id
+    } catch (err) {
+      say(String(err?.message || err).replace(/^Error invoking remote method '[^']*': (Error: )?/, ''), { long: true })
+      close()
+      return
+    }
+    setState('listening')
+  }
+
+  // Something voice mode needs is not here. What is missing, and when
+  // PeerSky names what to get (a speech to text model for this computer
+  // and the default voice), one button that downloads it right here, with
+  // its progress and Cancel; then voice mode starts. Settings stays a link
+  // away for other voices and models.
+  function showSetup (status, missing, problem = '') {
+    setState('setup')
+    parts.mute.disabled = true
+    parts.setup.hidden = false
+    parts.setup.textContent = ''
+    const plan = typeof voice()?.download === 'function' ? voiceDownloadPlan(status) : null
+    const text = voiceSetupText(missing, status?.message)
+    const line = el('span', 'vm-setup-text')
+    if (plan) {
+      line.textContent = text.replace(/ Get (?:them|one) in Settings > AI \/ LLMs, under Voice\.$/, '')
+    } else {
+      const [before, after] = text.split('Settings > AI / LLMs')
+      line.append(before)
+      if (after !== undefined) line.append(settingsLink(), after)
+    }
+    parts.setup.append(line)
+    if (!plan) return
+    const list = el('ul', 'vm-packs')
+    for (const item of plan.lines) list.appendChild(el('li', '', item))
+    const get = el('button', 'vm-get', plan.label)
+    get.type = 'button'
+    get.addEventListener('click', () => download(plan))
+    const more = el('span', 'vm-more')
+    more.append('Other voices and models are in ', settingsLink(), '.')
+    parts.setup.append(list, get)
+    if (problem) parts.setup.append(el('span', 'vm-problem', problem))
+    parts.setup.append(more)
+    get.focus({ preventScroll: true })
+  }
+
+  function settingsLink () {
+    const a = el('a', 'vm-link', 'Settings > AI / LLMs')
+    a.href = 'peersky://settings/llm'
+    a.target = '_blank'
+    a.rel = 'noopener'
+    return a
+  }
+
+  // Downloads the packs one after another, with one bar for all of them.
+  // Cancel stops the one on its way; packs already here stay.
+  let getting = null
+  async function download (plan) {
+    const v = voice()
+    if (!v || getting) return
+    const job = { plan, pack: null, done: 0, stopped: false, off: null }
+    getting = job
+    setState('downloading')
+    parts.setup.textContent = ''
+    const label = el('span', 'vm-setup-text', 'Downloading voice…')
+    const bar = el('progress', 'vm-progress')
+    bar.max = 1
+    bar.value = 0
+    bar.setAttribute('aria-label', 'Voice download')
+    const cancel = el('button', 'vm-cancel', 'Cancel')
+    cancel.type = 'button'
+    cancel.addEventListener('click', () => {
+      job.stopped = true
+      if (job.pack) Promise.resolve(v.cancelDownload(job.pack)).catch(() => {})
+    })
+    parts.setup.append(label, bar, cancel)
+    const show = (progress) => {
+      const share = downloadShare(plan, job.done, progress)
+      bar.value = share
+      label.textContent = `Downloading voice… ${Math.round(share * 100)}% of ${sizeText(plan.bytes) || 'it'}`
+    }
+    job.off = typeof v.onDownload === 'function'
+      ? v.onDownload((data) => { if (getting === job && data && data.pack === job.pack && !data.done && !data.error && !data.stopped) show(data) })
+      : null
+    let problem = ''
+    try {
+      for (const pack of plan.packs) {
+        if (job.stopped || !open) break
+        job.pack = pack.id
+        show(null)
+        await v.download(pack.id)
+        job.done += pack.bytes
+      }
+    } catch (err) {
+      if (!job.stopped) problem = 'The download did not finish: ' + String(err?.message || err).replace(/^Error invoking remote method '[^']*': (Error: )?/, '').slice(0, 160)
+    }
+    try { job.off?.() } catch {}
+    getting = null
+    if (!open) return
+    if (job.stopped || problem) {
+      let status = null
+      try { status = await v.status() } catch {}
+      const missing = missingForVoice(status)
+      if (missing.length) { showSetup(status, missing, problem); return }
+    }
+    // Everything is here: voice mode starts.
+    parts.setup.hidden = true
+    setState('starting')
+    start()
+  }
+
+  // A chunk from the microphone: kept, and given to voice detection a
+  // quarter second at a time.
+  function hear (pcm) {
+    if (!open || muted || !session) return
+    chunks.push({ at: fed + batchLength, pcm })
+    batch.push(pcm)
+    batchLength += pcm.length
+    let kept = chunks.reduce((n, c) => n + c.pcm.length, 0)
+    while (kept > KEEP_SAMPLES && chunks.length > 1) kept -= chunks.shift().pcm.length
+    if (batchLength < FEED_SAMPLES) return
+    const all = new Int16Array(batchLength)
+    let at = 0
+    for (const b of batch) { all.set(b, at); at += b.length }
+    batch = []
+    fed += batchLength
+    batchLength = 0
+    const id = session
+    feeding = feeding.then(async () => {
+      if (!open || id !== session) return
+      let result
+      try {
+        result = await voice().listenFeed(id, all.buffer)
+      } catch {
+        return
+      }
+      onDetect(result)
+    })
+  }
+
+  function onDetect ({ speaking, segments } = {}) {
+    if (speaking) {
+      talking++
+      if (state === 'listening') setState('hearing')
+      // Talking over the answer stops it.
+      if ((state === 'speaking' || (state === 'thinking' && speech)) && talking >= INTERRUPT_FEEDS) interrupt({ listen: true })
+    } else {
+      talking = 0
+      if (state === 'hearing') setState('listening')
+    }
+    for (const seg of segments || []) said(seg)
+  }
+
+  // The PCM of a stretch voice detection found, from what was kept.
+  function stretch ({ start, end }) {
+    const out = new Int16Array(Math.max(0, end - start))
+    for (const c of chunks) {
+      const from = Math.max(start, c.at)
+      const to = Math.min(end, c.at + c.pcm.length)
+      if (to > from) out.set(c.pcm.subarray(from - c.at, to - c.at), from - start)
+    }
+    return out
+  }
+
+  async function said (seg) {
+    const pcm = stretch(seg)
+    if (pcm.length < RATE * 0.2) return
+    if (state !== 'speaking') setState('thinking')
+    let result
+    try {
+      result = await voice().transcribe({ pcm: pcm.buffer, language: 'auto' })
+    } catch (err) {
+      say(String(err?.message || err).replace(/^Error invoking remote method '[^']*': (Error: )?/, ''), { long: true })
+      if (state === 'thinking' && !speech) setState('listening')
+      return
+    }
+    const words = heardWords(result?.text)
+    if (!open) return
+    if (!words) {
+      if (state === 'thinking' && !speech) setState('listening')
+      return
+    }
+    heardLang = typeof result.language === 'string' ? result.language : heardLang
+    parts.heard.textContent = words
+    parts.said.textContent = ''
+    await ask(words)
+  }
+
+  // Sends what was said as a question, and speaks the answer as it comes.
+  async function ask (words) {
+    interrupt({ listen: false })
+    await whenIdle()
+    if (!open) return
+    setState('thinking')
+    const mine = { queue: [], busy: false, ended: false, feed: new SentenceFeed(), text: '', playing: null }
+    speech = mine
+    setTap({
+      delta (text) {
+        if (speech !== mine) return
+        mine.text += text
+        parts.said.textContent = mine.text.slice(-400)
+        for (const sentence of mine.feed.push(text)) line(mine, sentence)
+      },
+      end ({ answer, aborted } = {}) {
+        if (speech !== mine) return
+        setTap(null)
+        if (aborted) return
+        if (!mine.text && answer) parts.said.textContent = answer.slice(-400)
+        if (!mine.text && answer) for (const sentence of mine.feed.push(answer)) line(mine, sentence)
+        for (const sentence of mine.feed.flush()) line(mine, sentence)
+        mine.ended = true
+        if (!mine.queue.length && !mine.busy && !player?.playing) finishSpeaking()
+      }
+    })
+    try {
+      await send(words)
+    } catch {
+      setTap(null)
+      if (speech === mine) { speech = null; setState('listening') }
+    }
+  }
+
+  function line (mine, sentence) {
+    mine.queue.push(sentence)
+    pump(mine)
+  }
+
+  // The sentences in line, made into speech one after another. Each plays
+  // as soon as it is made; the next is made while it plays.
+  async function pump (mine) {
+    if (mine.busy) return
+    mine.busy = true
+    try {
+      for (;;) {
+        if (speech !== mine || !mine.queue.length) break
+        const sentence = mine.queue.shift()
+        const v = voice()
+        const lang = speechLang(sentence, heardLang)
+        let id = null
+        try {
+          ({ id } = await v.speak({ text: sentence, lang }))
+        } catch {
+          if (lang !== 'en') { try { ({ id } = await v.speak({ text: sentence, lang: 'en' })) } catch {} }
+        }
+        if (!id) continue
+        mine.playing = id
+        for (;;) {
+          if (speech !== mine) { Promise.resolve(v.speakStop(id)).catch(() => {}); return }
+          let step
+          try { step = await v.speakNext(id) } catch { break }
+          if (step.done || speech !== mine) break
+          player.enqueue(step.value.pcm, step.value.sampleRate)
+          if (state !== 'speaking') setState('speaking')
+        }
+        mine.playing = null
+      }
+    } finally {
+      mine.busy = false
+      if (speech === mine && mine.ended && !mine.queue.length && !player?.playing) finishSpeaking()
+    }
+  }
+
+  function finishSpeaking () {
+    speech = null
+    if (open) setState(muted ? 'muted' : 'listening')
+  }
+
+  // Stops the answer and its speech at once. listen: go back to listening.
+  function interrupt ({ listen = true } = {}) {
+    const was = speech
+    speech = null
+    setTap(null)
+    if (was?.playing) Promise.resolve(voice()?.speakStop(was.playing)).catch(() => {})
+    player?.stop()
+    if (was && !was.ended) stopAnswer()
+    talking = 0
+    if (listen && open) setState(muted ? 'muted' : 'listening')
+  }
+
+  function setMuted (on) {
+    muted = on
+    parts.mute.setAttribute('aria-pressed', String(on))
+    parts.mute.title = on ? 'Unmute' : 'Mute'
+    parts.mute.querySelector('.vm-btn-text').textContent = on ? 'Unmute' : 'Mute'
+    if (on) { batch = []; batchLength = 0; level = 0 }
+    if (state === 'listening' || state === 'hearing' || state === 'muted') setState(on ? 'muted' : 'listening')
+  }
+
+  function close () {
+    if (!open) return
+    open = false
+    interrupt({ listen: false })
+    mic?.stop()
+    mic = null
+    player?.close()
+    player = null
+    if (session) Promise.resolve(voice()?.listenStop(session)).catch(() => {})
+    session = null
+    chunks = []
+    batch = []
+    batchLength = 0
+    fed = 0
+    if (frame) cancelAnimationFrame(frame)
+    frame = 0
+    document.removeEventListener('keydown', onKey, true)
+    view?.remove()
+    view = null
+  }
+
+  return {
+    get isOpen () { return open },
+    get state () { return state },
+    async show () {
+      if (open) return
+      open = true
+      muted = false
+      build()
+      setState('starting')
+      onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close() } }
+      document.addEventListener('keydown', onKey, true)
+      frame = requestAnimationFrame(animate)
+      parts.end.focus()
+      await start()
+    },
+    close
+  }
+}
