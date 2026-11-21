@@ -12,6 +12,7 @@ import { Mic, Player, RATE, speechLang } from './voice.js';
 import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seconds } from './media.js';
 import { createVoiceMode } from './voice-mode.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
+import { memoryContext } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
 import {
   WEB_RESERVE, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -26,6 +27,8 @@ const SYSTEM_PROMPT =
   'Never help with harmful, illegal, or privacy-violating activities.';
 
 const APP_ID  = 'ai-chat';
+// How many of the newest memory entries a question's memory is picked from.
+const MEMORY_LOOKBACK = 200;
 const LS_SID  = 'ai-chat-sid';
 const LS_MSGS = 'ai-chat-msgs-v1';
 const LS_PINS   = 'ai-chat-pinned';
@@ -1661,24 +1664,17 @@ function stopAnswer() {
   run.controller.abort();
 }
 
-async function buildMemoryContext(sessionId, contextTokens = 8192) {
+// The memory that bears on the question (memory.js): only that goes with
+// it, never every recent entry, which a small model took for the subject.
+async function buildMemoryContext(sessionId, contextTokens = 8192, question = '') {
   // An incognito chat reads no memory.
   if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return '';
   try {
-    const recent = await window.llmMemory.list({ limit: 50 });
-    if (!recent.length) return '';
-    const lines = recent.map(e =>
-      '[' + e.appId + ' ' + (e.ts || '').slice(0, 16) + '] ' + e.role + ': ' + e.content.slice(0, 300)
-    );
-    // At most a seventh of what the model reads at once, the newest kept:
-    // the question, its files, a web search's pages and the answer need the
-    // rest. Fifty entries could fill a small model by themselves.
+    const recent = await window.llmMemory.list({ limit: MEMORY_LOOKBACK });
+    // At most a seventh of what the model reads at once: the question, its
+    // files, a web search's pages and the answer need the rest.
     const room = Math.floor((Number.isInteger(contextTokens) && contextTokens >= 512 ? contextTokens : 8192) / 7 * 3.5);
-    let used = 0;
-    let from = lines.length;
-    while (from > 0 && used + lines[from - 1].length + 1 <= room) used += lines[--from].length + 1;
-    if (from === lines.length) return '';
-    return '\n\nThe user\'s recent activity across PeerSky apps (use as context when relevant):\n' + lines.slice(from).join('\n');
+    return memoryContext(Array.isArray(recent) ? recent : [], question, { room });
   } catch { return ''; }
 }
 
@@ -2391,7 +2387,8 @@ async function runInference() {
       setLabel(runLabel(cleanRoute(info?.route), info?.route));
       showDevices(devicesText(cleanRoute(info?.route)));
     }
-    const memCtx  = made ? '' : await buildMemoryContext(sessionId, info?.contextTokens);
+    // A reply to AI Chat's own question goes with the ask it answers.
+    const memCtx  = made ? '' : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'));
     const request = made ? null : await buildRequest(SYSTEM_PROMPT + memCtx + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     if (request?.empty) throw new Error(NOTHING_FIT);
