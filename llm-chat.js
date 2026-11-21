@@ -10,7 +10,7 @@ import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeMo
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { Mic, Player, RATE, speechLang } from './voice.js';
 import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seconds } from './media.js';
-import { createVoiceMode } from './voice-mode.js';
+import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { memoryContext } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
@@ -980,7 +980,7 @@ function whenIdle() {
 const voiceMode = createVoiceMode({
   root: document.getElementById('chat-panel'),
   voice: voiceBridge,
-  send: (text) => send(text),
+  send: (text) => send(text, { voice: true }),
   stopAnswer: () => stopAnswer(),
   whenIdle,
   setTap: (tap) => { voiceTap = tap; },
@@ -1387,7 +1387,8 @@ function hasInput() {
 // A question goes now, or, while an answer comes in this chat, starts it
 // over (the model has not begun writing) or waits for it (queue.js).
 // Suggestions on the new-chat screen pass their own words.
-async function send(given) {
+// voice: said in voice mode, where the answer is read aloud.
+async function send(given, { voice = false } = {}) {
   const fromBox = typeof given !== 'string';
   if (sending) return;
   if (!(fromBox ? hasInput() : given.trim())) return;
@@ -1422,6 +1423,7 @@ async function send(given) {
     const attached = files.map(f => ({ name: f.name, kind: f.kind, thumb: f.kind === 'image' ? f.items[0]?.dataUrl : null }));
     follow = true;
     const msgEl = addMessage('user', text, false, null, attached);
+    msgEl._voice = voice === true;
     msgEl._files = files.flatMap(f => f.items);
     const sessionId = currentSessionId;
     const action = whenSent(run ? run.phase : null);
@@ -2224,9 +2226,13 @@ async function runInference() {
   // again, and a place it names counts for the web and the map.
   const answering = !fresh && answersAsk(turns);
   const askFirst = !answering && asksFirst(lastQuestion(null, chat), { lastAnswer: turns.lastAnswer, files: fresh });
+  // Said in voice mode: a short spoken answer, searched only when it
+  // clearly needs the web, as with the globe off. A search first kept the
+  // person waiting before the first word was said.
+  const spoken = [...chat].reverse().find(m => m.dataset.role === 'user')?._voice === true;
   // With the globe on, the question goes as a web search: PeerSky's model
   // decides whether the web would help, and searches only then.
-  const search  = web && searchAvailable() && !fresh && !askFirst;
+  const search  = web && searchAvailable() && !fresh && !askFirst && !spoken;
   // With it off, a question that clearly needs the web (news, weather,
   // prices...) turns it on: PeerSky decides strictly (the AI mesh's
   // webSearch strict).
@@ -2389,7 +2395,7 @@ async function runInference() {
     }
     // A reply to AI Chat's own question goes with the ask it answers.
     const memCtx  = made ? '' : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'));
-    const request = made ? null : await buildRequest(SYSTEM_PROMPT + memCtx + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
+    const request = made ? null : await buildRequest(SYSTEM_PROMPT + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     if (request?.empty) throw new Error(NOTHING_FIT);
     if (request && !controller.signal.aborted) {
@@ -2397,6 +2403,7 @@ async function runInference() {
       // Another server than the built-in engine answers with its own model.
       if (builtin) args.model = model;
       if (auto) args.strict = true;
+      if (spoken) args.maxTokens = VOICE_MAX_TOKENS;
       // The question this one replies to: with the globe off, a reply
       // naming a place is searched as "plan a day hike near Pune" would be.
       if (answering && (search || auto)) args.about = turns.before.slice(0, 400);
