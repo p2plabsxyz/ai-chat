@@ -30,15 +30,35 @@ export const JUMP_AFTER = 120
 
 /**
  * Whether the list keeps following new words down, after a scroll. Scrolling
- * up lets go, however little: an answer growing under a small scroll must
- * not pull the view back. Reaching the bottom again takes hold. Words added
- * below (no scroll of the person's) change nothing.
+ * up lets go, however little, also in the last few pixels: an answer growing
+ * under a small scroll must not pull the view back. Reaching the bottom
+ * again takes hold. Words added below (no scroll of the person's) change
+ * nothing, and neither does the list getting shorter under the bottom.
  * @param {boolean} follow Whether it followed before.
  * @param {{ top: number, lastTop: number, gap: number }} scroll Where the
  *   list is now and was, and how much is below what shows.
  */
 export function followAfterScroll (follow, { top, lastTop, gap }) {
+  if (top < lastTop - 1 && gap > 1) return false
   if (gap < AT_BOTTOM) return true
-  if (top < lastTop) return false
   return follow
+}
+
+// Keys that scroll a page up.
+const UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home'])
+
+/**
+ * Whether an input means the person is scrolling up, before the list has
+ * moved: a wheel or trackpad turned up, a key that scrolls up (not typed
+ * into a text box), or a finger moving down on the list. It lets go of the
+ * bottom at once, so the next words cannot undo a scroll that has only
+ * started (a smooth scroll is cut short when the list is moved under it).
+ * @param {{ type: string, deltaY?: number, key?: string, shiftKey?: boolean,
+ *   typing?: boolean, fromY?: number, toY?: number }} input
+ */
+export function scrollsUp ({ type, deltaY = 0, key = '', shiftKey = false, typing = false, fromY = 0, toY = 0 } = {}) {
+  if (type === 'wheel') return deltaY < 0
+  if (type === 'key') return !typing && (UP_KEYS.has(key) || (key === ' ' && shiftKey))
+  if (type === 'touch') return toY - fromY > 2
+  return false
 }

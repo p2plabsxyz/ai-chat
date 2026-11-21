@@ -5,7 +5,7 @@ import {
   budgetFor, cleanName, fileNoteLines, messageContent, nameList, pictureSide, planFiles, textTokens, utf8Length
 } from './attachments.js';
 import { FileProblem, problemLines, readFile, shrinkPicture } from './files.js';
-import { JUMP_AFTER, followAfterScroll, phaseAfter, whenSent } from './queue.js';
+import { JUMP_AFTER, followAfterScroll, phaseAfter, scrollsUp, whenSent } from './queue.js';
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, stageNames, waitText } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { Mic, Player, RATE, speechLang } from './voice.js';
@@ -453,6 +453,27 @@ messagesEl.addEventListener('scroll', () => {
   showJump();
 }, { passive: true });
 jumpBtn?.addEventListener('click', toBottom);
+
+// A scroll up lets go as it starts, before the list has moved: the wheel,
+// a trackpad, the keys and a finger (queue.js scrollsUp).
+function letGo(input) {
+  if (follow && scrollsUp(input)) follow = false;
+}
+messagesEl.addEventListener('wheel', (e) => letGo({ type: 'wheel', deltaY: e.deltaY }), { passive: true });
+let touchY = null;
+messagesEl.addEventListener('touchstart', (e) => { touchY = e.touches[0]?.clientY ?? null; }, { passive: true });
+messagesEl.addEventListener('touchmove', (e) => {
+  const y = e.touches[0]?.clientY;
+  if (touchY !== null && typeof y === 'number') letGo({ type: 'touch', fromY: touchY, toY: y });
+  touchY = typeof y === 'number' ? y : touchY;
+}, { passive: true });
+// Keys scroll the list when nothing else has the focus, or the list does.
+document.addEventListener('keydown', (e) => {
+  const el = e.target;
+  if (el && el !== document.body && el !== document.documentElement && !messagesEl.contains(el)) return;
+  const typing = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''));
+  letGo({ type: 'key', key: e.key, shiftKey: e.shiftKey, typing });
+}, true);
 
 // The chat shown now goes on the shelf: its files, its draft, and while
 // its answer is on its way or messages wait for one, its messages as they
