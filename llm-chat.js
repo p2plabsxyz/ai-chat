@@ -14,7 +14,7 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { asksPrivacy, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
-import { appsAsked, memoryContext, withAppEntries } from './memory.js';
+import { appsAsked, asksRecent, memoryContext, withAppEntries } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   WEB_RESERVE, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -2458,19 +2458,25 @@ async function runInference() {
     const facts = !made && asksPrivacy(question) ? '\n\n' + privacyFacts({ builtin, publicMesh: publicMeshOn(info?.route) }) : '';
     // An ask whose answer may point to a service: private, open ones (start.js SERVICES).
     const services = !made && !facts && servicesAsked(question) ? ' ' + SERVICES : '';
-    const request = made ? null : await buildRequest(SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
+    // A question about the person's last work is answered from memory: no
+    // web search, whose "could not check the web" led a small model to say
+    // it could not know, and no PeerSky docs on the app it names.
+    const fromMemory = !!memCtx && asksRecent(question);
+    const webAsk = (search || auto) && !fromMemory;
+    const request = made ? null : await buildRequest(SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, webAsk, chat);
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     if (request?.empty) throw new Error(NOTHING_FIT);
     if (request && !controller.signal.aborted) {
       const args = { messages: request.messages };
       // Another server than the built-in engine answers with its own model.
       if (builtin) args.model = model;
-      if (auto) args.strict = true;
+      if (auto && webAsk) args.strict = true;
       if (spoken) args.maxTokens = VOICE_MAX_TOKENS;
+      if (fromMemory) args.docs = false;
       // The question this one replies to: with the globe off, a reply
       // naming a place is searched as "plan a day hike near Pune" would be.
-      if (answering && (search || auto)) args.about = turns.before.slice(0, 400);
-      const opening = openChatStream(args, search || auto);
+      if (answering && webAsk) args.about = turns.before.slice(0, 400);
+      const opening = openChatStream(args, webAsk);
       // Stopped before PeerSky handed the stream over: close it when it does.
       opening.then(s => { if (controller.signal.aborted) s.close(); }, () => {});
       stream = await untilStop(opening, controller.signal);

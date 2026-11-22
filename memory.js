@@ -39,6 +39,11 @@ export const MEMORY_APPS = Object.freeze([
   { appId: 'ai-chat', name: 'AI Chat', says: /\bai chat\b/i }
 ])
 
+/** Whether a question asks about the person's last work ("what did I write last?"). */
+export function asksRecent (question) {
+  return RECENT.test(String(question || '').slice(0, 4000))
+}
+
 /** The apps a question names, by their memory id: ['p2pmd'] for "what did we write in P2PMD?". */
 export function appsAsked (question) {
   const text = String(question || '').slice(0, 4000)
@@ -139,12 +144,50 @@ export function memoryContext (entries, question, { room = RELEVANT_CHARS, sessi
     }
   }
   if (!lines.length) return ''
-  // Asked about the last work: told to answer from it.
-  if (recent && latest.length) {
-    const where = apps.length ? MEMORY_APPS.filter((app) => apps.includes(app.appId)).map((app) => app.name).join(' and ') : 'PeerSky'
-    return `\n\nThe person's newest work with AI in ${where}, from their memory, oldest first: the last one is the most recent. Answer from it:\n` + lines.join('\n')
-  }
+  // Asked about the last work: what it was, said plainly, and only that.
+  // Given as lines, newest last, Qwen3.5 0.8B named the newest in 0 of 9
+  // answers; with the older ones after it, in 4 of 12; alone, in 12 of 12.
+  if (recent && latest.length) return lastWork(all, apps, max)
   return "\n\nFrom the person's earlier chats in PeerSky, picked for this question. Use them only if the question needs them:\n" + lines.join('\n')
+}
+
+// The app an entry is from, by its name.
+function appName (appId) {
+  return MEMORY_APPS.find((app) => app.appId === appId)?.name || 'PeerSky'
+}
+
+function quoted (text, max) {
+  const one = String(text || '').replace(/\s+/g, ' ').trim()
+  return '"' + (one.length > max ? one.slice(0, max - 1).trimEnd() + '…' : one) + '"'
+}
+
+// "What the person last did with AI in P2PMD ... on 2026-11-22 05:57: they
+// asked "..." and the AI wrote "...".", from the newest work of the apps
+// asked about, or of all. A prompt and the answer right after it in the
+// same chat are one piece of work.
+function lastWork (groups, apps, max) {
+  const works = []
+  for (const group of groups) {
+    const appId = group.entries[0]?.appId
+    if (apps.length && !apps.includes(appId)) continue
+    const ask = group.entries.find((e) => e.role === 'user')
+    const wrote = group.entries.find((e) => e.role === 'assistant')
+    const prev = works.at(-1)
+    if (!ask && wrote && prev && !prev.wrote && prev.appId === appId && prev.sessionId === group.entries[0]?.sessionId) {
+      prev.wrote = wrote.content
+      continue
+    }
+    works.push({ appId, sessionId: group.entries[0]?.sessionId, ts: String(group.entries[0]?.ts || ''), ask: ask?.content || '', wrote: wrote?.content || '' })
+  }
+  const last = works.at(-1)
+  if (!last) return ''
+  const where = apps.length ? apps.map(appName).join(' and ') : appName(last.appId)
+  const when = (w) => w.ts.slice(0, 16).replace('T', ' ')
+  let text = `What the person last did with AI in ${where}, from their memory${last.ts ? `, on ${when(last)}` : ''}: ` +
+    (last.ask ? `they asked ${quoted(last.ask, 300)}` : 'the AI wrote') +
+    (last.wrote ? `${last.ask ? ' and the AI wrote ' : ' '}${quoted(last.wrote, 400)}.` : '.')
+  text = text.slice(0, Math.max(400, max))
+  return `\n\n${text}\nWhen asked what they worked on, wrote or did last, answer with the most recent one, in a sentence or two.`
 }
 
 /**
