@@ -11,6 +11,7 @@ import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { Mic, Player, RATE, speechLang } from './voice.js';
 import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seconds } from './media.js';
 import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
+import { openAnswer } from './places.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { memoryContext } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
@@ -2408,9 +2409,17 @@ async function runInference() {
   controller.signal.addEventListener('abort', stop, { once: true });
   if (search) askMap();
   try {
+    // Voice mode asked to open one of PeerSky's apps or pages: AI Chat
+    // answers itself, with the steps and a link (places.js).
+    const steps = spoken ? openAnswer(question) : '';
+    if (steps) {
+      assistantContent = steps;
+      made = true;
+      started = true;
+    }
     // An ask for a picture or audio: a text model can't make either, so
     // AI Chat answers itself, with no model and no PeerSky docs.
-    const ask = await untilStop(intentOf(question), controller.signal);
+    const ask = made ? null : await untilStop(intentOf(question), controller.signal);
     const kind = ask?.make === 'image' || ask?.make === 'audio' ? ask.make : null;
     if (kind && !controller.signal.aborted) {
       // Made here, or AI Chat's own answer: the model is not asked.

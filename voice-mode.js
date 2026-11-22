@@ -51,7 +51,8 @@ export function liveStretch (from, end) {
 // answer is read aloud as it comes, and how long that answer may be: a
 // spoken reply is a few sentences, and a long one only kept the person
 // waiting.
-export const VOICE_ANSWERS = 'The person is talking with you out loud, and your answer is read to them by a voice. Answer in one to three short sentences of plain speech. No lists, headings, tables, code or links.'
+export const VOICE_ANSWERS = 'The person is talking with you out loud, and your answer is read to them by a voice. Answer in one to three short sentences of plain speech. No lists, headings, tables or code. ' +
+  'You cannot open apps, press buttons or change settings in PeerSky. When asked to, say so in one short sentence, then say how they can do it.'
 export const VOICE_MAX_TOKENS = 256
 
 export const VOICE_SETUP = 'Voice mode needs a speech to text model and a voice on this computer. Get them in Settings > AI / LLMs, under Voice.'
