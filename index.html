@@ -104,6 +104,20 @@
       .chat-footer a:hover { color: var(--accent); }
       #print-footer { display: none; }
 
+      /* AI turned off in PeerSky's Settings (PeerSky marks the page
+         data-peersky-ai="off"): only a short note, with the way to the
+         setting, and nothing of the chat. */
+      #ai-off { display: none; }
+      html[data-peersky-ai="off"] body > :not(#ai-off) { display: none !important; }
+      html[data-peersky-ai="off"] #ai-off {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 0.6rem; height: 100vh; padding: 2rem; text-align: center;
+      }
+      #ai-off img { width: 56px; height: 56px; }
+      #ai-off h1 { font-size: 1.15rem; font-weight: 600; }
+      #ai-off p { color: var(--muted); font-size: 0.92rem; }
+      #ai-off a { color: var(--accent); }
+
       /* ── Chat panel ── */
       #chat-panel { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--chat-bg); }
 
@@ -666,6 +680,11 @@
     </style>
   </head>
   <body>
+    <main id="ai-off" aria-labelledby="ai-off-title">
+      <img src="peersky://static/assets/svg/ai-chat.svg" alt="" />
+      <h1 id="ai-off-title">AI is off</h1>
+      <p>Turn it on in <a href="peersky://settings/llm" target="_blank" rel="noopener">Settings &gt; AI / LLMs</a> to chat.</p>
+    </main>
     <div id="app">
       <aside id="sidebar">
         <div id="sidebar-header">
@@ -759,6 +778,7 @@
       </div>
     </div>
 
+    <script type="module" src="./ai-off.js"></script>
     <script type="module" src="./llm-chat.js"></script>
     <script type="module" src="./app-welcome.js"></script>
     <div id="print-footer">Created by PeerSky AI &middot; peersky://ai-chat</div>

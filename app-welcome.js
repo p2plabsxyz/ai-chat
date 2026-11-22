@@ -1,6 +1,7 @@
 // The first time AI Chat opens on this computer: what it is, in a few lines.
 // welcome.js draws it, the same file the other P2P apps have.
 import { showWelcome } from './welcome.js'
+import { isAiOff } from './ai-off.js'
 
 const SHIELD_LOCK = '<svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 16 16"><path d="M5.338 1.59a61 61 0 0 0-2.837.856.48.48 0 0 0-.328.39c-.554 4.157.726 7.19 2.253 9.188a10.7 10.7 0 0 0 2.287 2.233c.346.244.652.42.893.533q.18.085.293.118a1 1 0 0 0 .101.025 1 1 0 0 0 .1-.025q.114-.034.294-.118c.24-.113.547-.29.893-.533a10.7 10.7 0 0 0 2.287-2.233c1.527-1.997 2.807-5.031 2.253-9.188a.48.48 0 0 0-.328-.39c-.651-.213-1.75-.56-2.837-.855C9.552 1.29 8.531 1.067 8 1.067c-.53 0-1.552.223-2.662.524zM5.072.56C6.157.265 7.31 0 8 0s1.843.265 2.928.56c1.11.3 2.229.655 2.887.87a1.54 1.54 0 0 1 1.044 1.262c.596 4.477-.787 7.795-2.465 9.99a11.8 11.8 0 0 1-2.517 2.453 7 7 0 0 1-1.048.625c-.28.132-.581.24-.829.24s-.548-.108-.829-.24a7 7 0 0 1-1.048-.625 11.8 11.8 0 0 1-2.517-2.453C1.928 10.487.545 7.169 1.141 2.692A1.54 1.54 0 0 1 2.185 1.43 63 63 0 0 1 5.072.56"/><path d="M9.5 6.5a1.5 1.5 0 0 1-1 1.415l.385 1.99a.5.5 0 0 1-.491.595h-.788a.5.5 0 0 1-.49-.595l.384-1.99a1.5 1.5 0 1 1 2-1.415"/></svg>'
 const DISPLAY = '<svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 16 16"><path d="M0 4s0-2 2-2h12s2 0 2 2v6s0 2-2 2h-4q0 1 .25 1.5H12a.5.5 0 0 1 0 1H4a.5.5 0 0 1 0-1h1.75Q6 13 6 12H2s-2 0-2-2zm1 0v6c0 .265.105.52.293.707S1.735 11 2 11h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H2a1 1 0 0 0-1 1"/></svg>'
@@ -55,7 +56,8 @@ export function needsModel (info) {
   return !info || !Array.isArray(info.models) || info.models.length === 0
 }
 
-if (typeof document !== 'undefined') {
+// With AI off the page is only a note: the welcome waits for AI to be on.
+if (typeof document !== 'undefined' && !isAiOff()) {
   // With no model yet, the button goes straight to where one is got, in a
   // new tab, so AI Chat is here to come back to.
   let noModel = false
