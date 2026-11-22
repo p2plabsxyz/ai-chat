@@ -219,7 +219,13 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     parts.state = el('div', 'vm-state')
     parts.state.setAttribute('role', 'status')
     parts.state.setAttribute('aria-live', 'polite')
-    stage.append(parts.orb, parts.state)
+    // The note typed chat shows when no words come for a while (start.js
+    // SLOW_NOTE), under the words, without moving the circle.
+    parts.slow = el('p', 'vm-slow')
+    parts.slow.hidden = true
+    const words = el('div', 'vm-words')
+    words.append(parts.state, parts.slow)
+    stage.append(parts.orb, words)
     const captions = el('div', 'vm-captions')
     parts.heard = el('p', 'vm-heard')
     parts.said = el('p', 'vm-said')
@@ -254,6 +260,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     if (!view) return
     view.dataset.state = next
     parts.state.textContent = stateText(next)
+    if (next !== 'thinking') showSlow('')
     parts.stop.disabled = !(next === 'speaking' || next === 'thinking')
   }
 
@@ -574,6 +581,11 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     speech = mine
     setTap({
       heard: mine.heard,
+      // AI Chat's note that the models run on the person's devices, while
+      // no words have come for a while; '' once they come.
+      slow (text) {
+        if (speech === mine && (state === 'thinking' || !text)) showSlow(text)
+      },
       delta (text) {
         if (speech !== mine) return
         mine.text += text
@@ -620,6 +632,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     speech = null
     setTap(null)
     release(was)
+    showSlow('')
     if (was.playing) Promise.resolve(voice()?.speakStop(was.playing)).catch(() => {})
     player?.stop()
     let question = `${was.question} ${words}`
@@ -654,6 +667,12 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       if (!mine.held || speech !== mine) return
       await new Promise((resolve) => { mine.wake = resolve })
     }
+  }
+
+  function showSlow (text) {
+    if (!parts.slow) return
+    parts.slow.textContent = typeof text === 'string' ? text.slice(0, 200) : ''
+    parts.slow.hidden = !parts.slow.textContent
   }
 
   // The answer held back while the person talked goes on.
@@ -722,6 +741,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     setTap(null)
     release(was)
     was?.settle(false)
+    showSlow('')
     if (was?.playing) Promise.resolve(voice()?.speakStop(was.playing)).catch(() => {})
     player?.stop()
     if (was && !was.ended) stopAnswer()

@@ -566,6 +566,12 @@
       .voice-mode[data-state="speaking"] .vm-orb { background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 35%, #fff), color-mix(in srgb, var(--accent) 80%, #7c5cff) 60%, color-mix(in srgb, var(--accent) 60%, #000)); }
       @keyframes vm-breathe { 0%, 100% { transform: scale(0.94); } 50% { transform: scale(1.02); } }
       .vm-state { font-size: 0.95rem; color: var(--muted); min-height: 1.4em; }
+      .vm-words { position: relative; display: flex; justify-content: center; }
+      .vm-slow {
+        position: absolute; top: calc(100% + 6px); width: min(420px, 80vw);
+        font-size: 0.8rem; color: var(--muted); text-align: center; line-height: 1.45;
+      }
+      .vm-slow[hidden] { display: none; }
       .vm-captions { width: 100%; max-width: 620px; min-height: 5.5em; text-align: center; display: flex; flex-direction: column; gap: 8px; }
       .vm-heard { font-size: 0.86rem; color: var(--muted); }
       .vm-heard:not(:empty)::before { content: 'You: '; font-weight: 600; }

@@ -2287,10 +2287,12 @@ async function runInference() {
     thinking.textContent = waitWords || stepWords || ('Thinking…' + (label ? ' · ' + label : ''));
   };
   // No words for a while: a quiet note under Thinking, gone once words come.
+  // Voice mode, over the chat, shows it too.
   let slowTimer = 0;
   const hideSlow = () => {
     clearTimeout(slowTimer);
     slowTimer = 0;
+    if (msgEl.querySelector('.msg-slow')) tap?.slow?.('');
     msgEl.querySelector('.msg-slow')?.remove();
   };
   const armSlow = (ms) => {
@@ -2303,6 +2305,7 @@ async function runInference() {
       note.className = 'msg-slow';
       note.textContent = SLOW_NOTE;
       thinking.after(note);
+      tap?.slow?.(SLOW_NOTE);
     }, ms);
   };
   // While it runs: the devices running it and the memory each holds for
