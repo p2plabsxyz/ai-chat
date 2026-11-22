@@ -569,6 +569,8 @@
       .vm-captions { width: 100%; max-width: 620px; min-height: 5.5em; text-align: center; display: flex; flex-direction: column; gap: 8px; }
       .vm-heard { font-size: 0.86rem; color: var(--muted); }
       .vm-heard:not(:empty)::before { content: 'You: '; font-weight: 600; }
+      /* The words so far, while the person talks. */
+      .vm-heard.live { color: var(--text); }
       .vm-said { font-size: 1rem; line-height: 1.5; max-height: 6em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
       .vm-setup { font-size: 0.9rem; line-height: 1.5; }
       .vm-setup[hidden] { display: none; }

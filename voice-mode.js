@@ -17,6 +17,35 @@ const INTERRUPT_FEEDS = 2
 // PCM kept for what is being said, at most.
 const KEEP_SAMPLES = RATE * 40
 
+// While the person talks, what they have said so far is written down again
+// every so often and shown, until they stop and it is written down whole.
+// Speech to text has no partial results of its own, so each pass reads the
+// words so far again: at least LIVE_MIN of them, at most the last LIVE_MAX.
+// A pass waits LIVE_EVERY after the last one began, and three times as long
+// as the last one took on a slow computer, so it never takes more than a
+// third of the time from a model answering meanwhile.
+export const LIVE_EVERY = 800
+export const LIVE_MIN = RATE * 0.5
+export const LIVE_MAX = RATE * 12
+// Voice detection hears talking a little after it starts.
+const LIVE_LEAD = RATE * 0.8
+
+/** When the next pass over the words so far may start, after one that began at `at` and took `took` ms. */
+export function nextLiveAt (at, took = 0) {
+  return at + Math.max(LIVE_EVERY, 3 * (Number(took) > 0 ? Number(took) : 0))
+}
+
+/**
+ * The stretch to write down for the words so far, or null when there is too
+ * little yet: from where the talking began, at most the last LIVE_MAX.
+ * @param {number} from Where the talking began, in samples.
+ * @param {number} end Where what was kept ends.
+ */
+export function liveStretch (from, end) {
+  if (!(end - from >= LIVE_MIN)) return null
+  return { start: Math.max(from, end - LIVE_MAX), end }
+}
+
 // What the model is told for a question asked in voice mode, where the
 // answer is read aloud as it comes, and how long that answer may be: a
 // spoken reply is a few sentences, and a long one only kept the person
@@ -139,8 +168,9 @@ function el (tag, cls, text) {
  * @param {() => Promise} hooks.whenIdle Resolves once no answer is on its way.
  * @param {(tap: object|null) => void} hooks.setTap Hears each answer as it comes.
  * @param {(text: string, options?: object) => void} hooks.say A short line to the person.
+ * @param {Function} [hooks.Mic] [hooks.Player] The microphone and the player (voice.js); tests give their own.
  */
-export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setTap, say = () => {} }) {
+export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setTap, say = () => {}, Mic: MicKind = Mic, Player: PlayerKind = Player }) {
   let view = null
   let open = false
   let state = 'starting'
@@ -157,6 +187,11 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   let batchLength = 0
   let feeding = Promise.resolve()
   let talking = 0
+  // The words being said, shown as they are heard: where the talking began,
+  // and the pass over them on its way (live words, above).
+  let live = null
+  // Where the last stretch voice detection found ended: talking after it is new.
+  let heardTo = 0
   // The answer being spoken: its sentences in line, and whether it ended.
   let speech = null
   let level = 0
@@ -241,11 +276,11 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     // first time: it loads now, on half a second of silence, while the
     // microphone starts.
     Promise.resolve(v.transcribe({ pcm: new Int16Array(RATE / 2).buffer, language: 'en' })).catch(() => {})
-    player = new Player({
+    player = new PlayerKind({
       onLevel: (l) => { if (player) player.level = l },
       onIdle: () => { if (speech?.ended && !speech.queue.length && !speech.busy) finishSpeaking() }
     })
-    mic = new Mic({
+    mic = new MicKind({
       onLevel: (l) => { level = l },
       onChunk: (pcm) => hear(pcm)
     })
@@ -407,6 +442,52 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       if (state === 'hearing') setState('listening')
     }
     for (const seg of segments || []) said(seg)
+    // The words so far show while the person talks. Talking too short to
+    // be a stretch of speech puts back what showed before.
+    if (speaking && state !== 'speaking') hearLive()
+    else if (!speaking && live && !segments?.length) endLive(true)
+  }
+
+  // Where what the microphone gave ends, in samples.
+  function keptEnd () {
+    const last = chunks[chunks.length - 1]
+    return last ? last.at + last.pcm.length : 0
+  }
+
+  // A pass over the words said so far, when the last one is done and long
+  // enough ago (nextLiveAt): they show in place of the last question.
+  function hearLive () {
+    const end = keptEnd()
+    if (!live) live = { from: Math.max(heardTo, end - LIVE_LEAD, 0), next: 0, busy: false, shown: false, before: parts.heard.textContent }
+    const mine = live
+    if (mine.busy || Date.now() < mine.next) return
+    const span = liveStretch(mine.from, end)
+    if (!span) return
+    mine.busy = true
+    const began = Date.now()
+    const pcm = stretch(span)
+    Promise.resolve(voice().transcribe({ pcm: pcm.buffer, language: heardLang || 'auto' }))
+      .then((result) => {
+        const words = heardWords(result?.text)
+        if (live !== mine || !open || !words) return
+        // A new question: the last answer goes once its words show.
+        if (!mine.shown) parts.said.textContent = ''
+        mine.shown = true
+        parts.heard.textContent = words
+        parts.heard.classList.add('live')
+      })
+      .catch(() => {})
+      .finally(() => {
+        mine.busy = false
+        mine.next = nextLiveAt(began, Date.now() - began)
+      })
+  }
+
+  // The words so far stop showing; back: what showed before them returns.
+  function endLive (back = false) {
+    if (back && live?.shown) parts.heard.textContent = live.before
+    live = null
+    parts.heard?.classList.remove('live')
   }
 
   // The PCM of a stretch voice detection found, from what was kept.
@@ -421,20 +502,31 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   }
 
   async function said (seg) {
+    heardTo = Math.max(heardTo, seg.end)
+    // The words so far keep showing until the whole stretch is written down.
+    const shown = live
+    live = null
     const pcm = stretch(seg)
-    if (pcm.length < RATE * 0.2) return
+    if (pcm.length < RATE * 0.2) {
+      live = shown
+      endLive(true)
+      return
+    }
     if (state !== 'speaking') setState('thinking')
     let result
     try {
       result = await voice().transcribe({ pcm: pcm.buffer, language: 'auto' })
     } catch (err) {
       say(String(err?.message || err).replace(/^Error invoking remote method '[^']*': (Error: )?/, ''), { long: true })
+      if (shown?.shown && !live && open) parts.heard.textContent = shown.before
       if (state === 'thinking' && !speech) setState('listening')
       return
     }
     const words = heardWords(result?.text)
     if (!open) return
+    if (!live) parts.heard.classList.remove('live')
     if (!words) {
+      if (shown?.shown && !live) parts.heard.textContent = shown.before
       if (state === 'thinking' && !speech) setState('listening')
       return
     }
@@ -540,7 +632,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     parts.mute.setAttribute('aria-pressed', String(on))
     parts.mute.title = on ? 'Unmute' : 'Mute'
     parts.mute.querySelector('.vm-btn-text').textContent = on ? 'Unmute' : 'Mute'
-    if (on) { batch = []; batchLength = 0; level = 0 }
+    if (on) { batch = []; batchLength = 0; level = 0; endLive(true) }
     if (state === 'listening' || state === 'hearing' || state === 'muted') setState(on ? 'muted' : 'listening')
   }
 
@@ -558,6 +650,8 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     batch = []
     batchLength = 0
     fed = 0
+    live = null
+    heardTo = 0
     if (frame) cancelAnimationFrame(frame)
     frame = 0
     document.removeEventListener('keydown', onKey, true)
