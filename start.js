@@ -135,6 +135,18 @@ export function trustLine ({ builtin = true, publicMesh = false, incognito = fal
   return `${kept || 'Chats stay on your devices and are yours.'} ${where} ${off}`
 }
 
+// Which services an answer points people to: private, open ones, and
+// PeerSky's own apps where they fit. Every answer gets this line (typed,
+// spoken and from the web, in the system prompt that each of them starts
+// from): a small model named big tech maps when asked for directions. Told
+// only to "pick private, open ones", Qwen3.5 0.8B still named them in 4 of
+// 20 answers; with these words, in none of 20 typed and 16 spoken. Told to
+// use PeerSky's apps "where they fit", it used Hyperdrive for maps.
+export const SERVICES =
+  'For maps, places and directions, always point to DuckDuckGo Maps, for example: "Search for the station in DuckDuckGo Maps." For search, DuckDuckGo. ' +
+  'Never name maps, search, chat or file services from big tech companies, not even as an example. ' +
+  'For notes, chat, sharing files or music, point to PeerSky\'s own apps: P2PMD, PeerChat, Hyperdrive and PeerTunes.'
+
 /** Under Thinking when no words have come for a while (llm-chat.js). */
 export const SLOW_NOTE = 'Local models run on your devices, so this can take a little longer. Thanks for waiting.'
 

@@ -14,7 +14,7 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { memoryContext } from './memory.js';
-import { ANSWER_NOW, ASK_FIRST, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
+import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
 import {
   WEB_RESERVE, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
   stepText, webNote, webOn, webTitle, withSources
@@ -25,7 +25,8 @@ const SYSTEM_PROMPT =
   'PeerSky is a local-first, peer-to-peer browser created by P2P Labs. ' +
   'You value privacy, decentralization, autonomy, and community-driven publishing. ' +
   'Give smart, accurate answers. If unclear, say so. ' +
-  'Never help with harmful, illegal, or privacy-violating activities.';
+  'Never help with harmful, illegal, or privacy-violating activities. ' +
+  SERVICES;
 
 const APP_ID  = 'ai-chat';
 // How many of the newest memory entries a question's memory is picked from.

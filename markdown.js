@@ -13,7 +13,7 @@
 // answer's length: patterns are anchored and never scan twice, each paragraph
 // has a budget for looking ahead for closers, and nesting is bounded.
 
-import { peerskyHref } from './links.js';
+import { mapsHref, peerskyHref } from './links.js';
 
 const LINK_SCHEMES = /^(https?:|mailto:|hyper:|ipfs:|ipns:)/i;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
@@ -312,6 +312,20 @@ function decodeEntities (text) {
   });
 }
 
+// A link, with a maps link opening DuckDuckGo Maps for the same place
+// (links.js mapsHref). Its words change only when they name the maps
+// service ("... Maps") or are the address itself.
+function linkNode (href, children, image = false) {
+  const maps = mapsHref(href);
+  const node = { type: 'link', href: maps || href, children };
+  if (image) node.image = true;
+  if (!maps) return node;
+  const words = children.length === 1 && children[0].type === 'text' ? children[0].text.trim() : '';
+  if (words === href) node.children = [{ type: 'text', text: maps }];
+  else if (/^[\p{L}\p{N} .'&-]{0,30}\bmaps?$/iu.test(words)) node.children = [{ type: 'text', text: 'DuckDuckGo Maps' }];
+  return node;
+}
+
 export function safeHref (href) {
   const url = String(href || '').trim();
   if (/^peersky:/i.test(url)) return peerskyHref(url);
@@ -561,7 +575,7 @@ export function parseInline (src, depth = 0, budget = null) {
         const href = safeHref(target[0]);
         // Never an image: a picture from an answer would load by itself.
         const children = c === '!' ? [{ type: 'text', text: label.trim() || 'image' }] : parseInline(label, depth + 1, budget);
-        if (href) push({ type: 'link', href, image: c === '!', children });
+        if (href) push(linkNode(href, children, c === '!'));
         else { pushText(); for (const child of children) out.push(child); }
         i = target[1];
         continue;
@@ -572,7 +586,7 @@ export function parseInline (src, depth = 0, budget = null) {
       const rest = src.slice(i, i + 4096);
       const auto = /^<((?:https?|mailto|hyper|ipfs|ipns|peersky):[^\s<>]*)>/i.exec(rest);
       const href = auto && safeHref(auto[1]);
-      if (href) { push({ type: 'link', href, children: [{ type: 'text', text: auto[1] }] }); i += auto[0].length; continue; }
+      if (href) { push(linkNode(href, [{ type: 'text', text: auto[1] }])); i += auto[0].length; continue; }
       const br = /^<br[ \t]*\/?>/i.exec(rest);
       if (br) { push({ type: 'br' }); i += br[0].length; continue; }
     }
@@ -582,7 +596,7 @@ export function parseInline (src, depth = 0, budget = null) {
       const m = BARE_URL.exec(src);
       if (m) {
         const url = trimUrl(m[0]);
-        if (safeHref(url)) { push({ type: 'link', href: url, children: [{ type: 'text', text: url }] }); i += url.length; continue; }
+        if (safeHref(url)) { push(linkNode(url, [{ type: 'text', text: url }])); i += url.length; continue; }
       }
     }
 

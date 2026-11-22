@@ -40,3 +40,45 @@ export function peerskyHref (href) {
   if (!url.startsWith('peersky://') || url.length > 64) return null
   return BARE.get(url.replace(/\/+$/, '')) || null
 }
+
+// A link to a maps service other than DuckDuckGo Maps or OpenStreetMap opens
+// DuckDuckGo Maps for the same place instead: AI Chat points to private, open
+// services (start.js SERVICES), and a small model can still write such a
+// link, or a web page it read can. It is told by the address's shape, a
+// "maps." host or a path that starts with /maps, never by whose it is. The
+// place comes from the usual parts of such an address; without one, the
+// link opens DuckDuckGo Maps itself.
+const OWN_MAPS = /(?:^|\.)(?:duckduckgo\.com|openstreetmap\.org)$/
+const PLACE_PARAMS = ['q', 'query', 'destination', 'daddr', 'address', 'where', 'text']
+const FROM_PARAMS = ['origin', 'saddr']
+
+function decoded (part) {
+  try { return decodeURIComponent(part) } catch { return part }
+}
+
+function clean (text) {
+  return String(text || '').replace(/\+/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/** DuckDuckGo Maps for the place a maps link names, or null when it is no such link. */
+export function mapsHref (href) {
+  let url
+  try { url = new URL(String(href ?? '')) } catch { return null }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  const host = url.hostname.toLowerCase()
+  if (OWN_MAPS.test(host)) return null
+  if (!host.startsWith('maps.') && !/^\/maps(?:\/|$)/i.test(url.pathname)) return null
+  let place = ''
+  let from = ''
+  for (const key of PLACE_PARAMS) if (!place) place = clean(url.searchParams.get(key))
+  for (const key of FROM_PARAMS) if (!from) from = clean(url.searchParams.get(key))
+  if (!place) {
+    const parts = url.pathname.split('/').filter(Boolean).map(decoded)
+    const at = parts.findIndex((part) => /^(?:place|search|dir)$/i.test(part))
+    const names = at >= 0 ? parts.slice(at + 1).filter((part) => !/^[@!]|^data=/.test(part)).map(clean).filter(Boolean) : []
+    place = names.at(-1) || ''
+    if (parts[at]?.toLowerCase() === 'dir' && names.length >= 2) from = names.at(-2)
+  }
+  const search = (place && from ? `${from} to ${place}` : place).slice(0, 200)
+  return `https://duckduckgo.com/?q=${encodeURIComponent(search || 'maps')}&iaxm=maps`
+}
