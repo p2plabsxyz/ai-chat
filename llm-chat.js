@@ -12,6 +12,7 @@ import { Mic, Player, RATE, speechLang } from './voice.js';
 import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seconds } from './media.js';
 import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
 import { openAnswer } from './places.js';
+import { asksPrivacy, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { appsAsked, memoryContext, withAppEntries } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
@@ -597,6 +598,11 @@ function showWelcome(show) {
   }
 }
 
+// Whether a question may go to strangers' devices on the public mesh.
+function publicMeshOn(raw = modelInfo?.route) {
+  return !!cleanRoute(raw)?.public || modelMenu.entries.some(e => e.where === 'the public mesh');
+}
+
 // Where chats go, in the new-chat screen's words. The public mesh is named
 // when a question may go there.
 function updateWelcome() {
@@ -604,8 +610,7 @@ function updateWelcome() {
   if (h) h.textContent = incognito ? 'Incognito chat' : web && searchAvailable() ? 'Search or chat' : 'Ask anything';
   const p = document.getElementById('welcome-trust');
   if (!p) return;
-  const route = cleanRoute(modelInfo?.route);
-  const publicMesh = !!route?.public || modelMenu.entries.some(e => e.where === 'the public mesh');
+  const publicMesh = publicMeshOn();
   p.textContent = trustLine({ builtin: modelMenu.builtin, publicMesh, incognito, web: web && searchAvailable() });
 }
 
@@ -2449,7 +2454,10 @@ async function runInference() {
     }
     // A reply to AI Chat's own question goes with the ask it answers.
     const memCtx  = made ? '' : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'));
-    const request = made ? null : await buildRequest(SYSTEM_PROMPT + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
+    // A question about privacy or security is answered from PeerSky's own
+    // facts, true for the way AI is set up here (privacy.js).
+    const facts = !made && asksPrivacy(question) ? '\n\n' + privacyFacts({ builtin, publicMesh: publicMeshOn(info?.route) }) : '';
+    const request = made ? null : await buildRequest(SYSTEM_PROMPT + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     if (request?.empty) throw new Error(NOTHING_FIT);
     if (request && !controller.signal.aborted) {
