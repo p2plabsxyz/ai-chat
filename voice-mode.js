@@ -168,9 +168,12 @@ function el (tag, cls, text) {
  * @param {() => Promise} hooks.whenIdle Resolves once no answer is on its way.
  * @param {(tap: object|null) => void} hooks.setTap Hears each answer as it comes.
  * @param {(text: string, options?: object) => void} hooks.say A short line to the person.
+ * @param {(question: string) => boolean|Promise<boolean>} [hooks.add] Puts the longer
+ *   question in place of the spoken one on its way and starts its answer
+ *   over; false when it cannot.
  * @param {Function} [hooks.Mic] [hooks.Player] The microphone and the player (voice.js); tests give their own.
  */
-export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setTap, say = () => {}, Mic: MicKind = Mic, Player: PlayerKind = Player }) {
+export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setTap, say = () => {}, add = null, Mic: MicKind = Mic, Player: PlayerKind = Player }) {
   let view = null
   let open = false
   let state = 'starting'
@@ -192,6 +195,8 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   let live = null
   // Where the last stretch voice detection found ended: talking after it is new.
   let heardTo = 0
+  // Stretches being written down now.
+  let saying = 0
   // The answer being spoken: its sentences in line, and whether it ended.
   let speech = null
   let level = 0
@@ -435,13 +440,19 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     if (speaking) {
       talking++
       if (state === 'listening') setState('hearing')
-      // Talking over the answer stops it.
-      if ((state === 'speaking' || (state === 'thinking' && speech)) && talking >= INTERRUPT_FEEDS) interrupt({ listen: true })
+      if (talking >= INTERRUPT_FEEDS) {
+        // Talking over the answer stops it. Talking before any of it was
+        // said holds it back: what the person says may join the question.
+        if (state === 'speaking') interrupt({ listen: true })
+        else if (speech && !speech.spoken) speech.held = true
+      }
     } else {
       talking = 0
       if (state === 'hearing') setState('listening')
     }
     for (const seg of segments || []) said(seg)
+    // Quiet again with nothing being written down: the answer goes on.
+    if (!speaking && !saying && speech?.held) release(speech)
     // The words so far show while the person talks. Talking too short to
     // be a stretch of speech puts back what showed before.
     if (speaking && state !== 'speaking') hearLive()
@@ -458,7 +469,9 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   // enough ago (nextLiveAt): they show in place of the last question.
   function hearLive () {
     const end = keptEnd()
-    if (!live) live = { from: Math.max(heardTo, end - LIVE_LEAD, 0), next: 0, busy: false, shown: false, before: parts.heard.textContent }
+    // Said before any of the answer was: the words so far show after the question they may join.
+    const base = speech && !speech.spoken ? speech.question : ''
+    if (!live) live = { from: Math.max(heardTo, end - LIVE_LEAD, 0), next: 0, busy: false, shown: false, before: parts.heard.textContent, base }
     const mine = live
     if (mine.busy || Date.now() < mine.next) return
     const span = liveStretch(mine.from, end)
@@ -471,9 +484,9 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
         const words = heardWords(result?.text)
         if (live !== mine || !open || !words) return
         // A new question: the last answer goes once its words show.
-        if (!mine.shown) parts.said.textContent = ''
+        if (!mine.shown && !mine.base) parts.said.textContent = ''
         mine.shown = true
-        parts.heard.textContent = words
+        parts.heard.textContent = mine.base ? `${mine.base} ${words}` : words
         parts.heard.classList.add('live')
       })
       .catch(() => {})
@@ -514,37 +527,53 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     }
     if (state !== 'speaking') setState('thinking')
     let result
+    saying++
     try {
       result = await voice().transcribe({ pcm: pcm.buffer, language: 'auto' })
     } catch (err) {
+      saying--
       say(String(err?.message || err).replace(/^Error invoking remote method '[^']*': (Error: )?/, ''), { long: true })
       if (shown?.shown && !live && open) parts.heard.textContent = shown.before
+      if (speech?.held && !saying && !talking) release(speech)
       if (state === 'thinking' && !speech) setState('listening')
       return
     }
+    saying--
     const words = heardWords(result?.text)
     if (!open) return
     if (!live) parts.heard.classList.remove('live')
     if (!words) {
       if (shown?.shown && !live) parts.heard.textContent = shown.before
+      if (speech?.held && !saying && !talking) release(speech)
       if (state === 'thinking' && !speech) setState('listening')
       return
     }
     heardLang = typeof result.language === 'string' ? result.language : heardLang
+    // Said before any of the answer was: the words join the question.
+    if (speech && !speech.spoken && typeof add === 'function') {
+      await join(words, seg)
+      return
+    }
     parts.heard.textContent = words
     parts.said.textContent = ''
-    await ask(words)
+    await ask(words, seg.start)
   }
 
-  // Sends what was said as a question, and speaks the answer as it comes.
-  async function ask (words) {
-    interrupt({ listen: false })
-    await whenIdle()
-    if (!open) return
+  // A spoken question and its answer as it comes: the answer's sentences in
+  // line, whether it ended, and whether any of it was said yet. While the
+  // person talks (held), nothing is said: their words may join the question.
+  // from: where the question's first stretch starts, in samples.
+  function begin (question, from) {
     setState('thinking')
-    const mine = { queue: [], busy: false, ended: false, feed: new SentenceFeed(), text: '', playing: null }
+    const mine = { question, from, queue: [], busy: false, ended: false, feed: new SentenceFeed(), text: '', playing: null, spoken: false, held: talking >= INTERRUPT_FEEDS || saying > 0, wake: null }
+    // Settles true once the answer begins to be said, false when it never
+    // will be: AI Chat keeps it only then (llm-chat.js runInference).
+    let settle = null
+    mine.heard = new Promise((resolve) => { settle = resolve })
+    mine.settle = (value) => { settle?.(value); settle = null }
     speech = mine
     setTap({
+      heard: mine.heard,
       delta (text) {
         if (speech !== mine) return
         mine.text += text
@@ -554,7 +583,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       end ({ answer, aborted } = {}) {
         if (speech !== mine) return
         setTap(null)
-        if (aborted) return
+        if (aborted) { mine.settle(false); return }
         if (!mine.text && answer) parts.said.textContent = answer.slice(-400)
         if (!mine.text && answer) for (const sentence of mine.feed.push(answer)) line(mine, sentence)
         for (const sentence of mine.feed.flush()) line(mine, sentence)
@@ -562,12 +591,78 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
         if (!mine.queue.length && !mine.busy && !player?.playing) finishSpeaking()
       }
     })
+    return mine
+  }
+
+  // Sends what was said as a question, and speaks the answer as it comes.
+  async function ask (words, from = -1) {
+    interrupt({ listen: false })
+    await whenIdle()
+    if (!open) return
+    const mine = begin(words, from)
     try {
       await send(words)
     } catch {
       setTap(null)
+      mine.settle(false)
       if (speech === mine) { speech = null; setState('listening') }
     }
+  }
+
+  // Words said before any of the answer was: they join the question, and
+  // its answer starts over with all of it (hooks.add), so one answer covers
+  // it. Both stretches are written down again as one when they were kept:
+  // a few words on their own are often heard wrong ("about octopuses" came
+  // out as "about Dr. Pussis"). When they cannot join, they go as a
+  // question of their own.
+  async function join (words, seg) {
+    const was = speech
+    speech = null
+    setTap(null)
+    release(was)
+    if (was.playing) Promise.resolve(voice()?.speakStop(was.playing)).catch(() => {})
+    player?.stop()
+    let question = `${was.question} ${words}`
+    parts.heard.textContent = question
+    parts.said.textContent = ''
+    const mine = begin(question, was.from)
+    if (was.from >= 0 && chunks[0]?.at <= was.from && seg.end - was.from <= RATE * 30) {
+      saying++
+      try {
+        const whole = heardWords((await voice().transcribe({ pcm: stretch({ start: was.from, end: seg.end }).buffer, language: heardLang || 'auto' }))?.text)
+        if (whole) question = whole
+      } catch {}
+      saying--
+      if (!open || speech !== mine) return
+      mine.question = question
+      parts.heard.textContent = question
+    }
+    let joined = false
+    try { joined = (await add(question)) === true } catch {}
+    // Only now: the answer that was coming starts over before it is kept.
+    was.settle(false)
+    if (joined || speech !== mine) return
+    speech = null
+    setTap(null)
+    parts.heard.textContent = words
+    await ask(words, seg.start)
+  }
+
+  // Resolves once the answer is no longer held back, or no longer the one.
+  async function heldBack (mine) {
+    for (;;) {
+      if (!mine.held || speech !== mine) return
+      await new Promise((resolve) => { mine.wake = resolve })
+    }
+  }
+
+  // The answer held back while the person talked goes on.
+  function release (mine) {
+    if (!mine) return
+    mine.held = false
+    const wake = mine.wake
+    mine.wake = null
+    wake?.()
   }
 
   function line (mine, sentence) {
@@ -599,6 +694,10 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
           let step
           try { step = await v.speakNext(id) } catch { break }
           if (step.done || speech !== mine) break
+          await heldBack(mine)
+          if (speech !== mine) { Promise.resolve(v.speakStop(id)).catch(() => {}); return }
+          mine.spoken = true
+          mine.settle(true)
           player.enqueue(step.value.pcm, step.value.sampleRate)
           if (state !== 'speaking') setState('speaking')
         }
@@ -611,6 +710,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   }
 
   function finishSpeaking () {
+    speech?.settle(false)
     speech = null
     if (open) setState(muted ? 'muted' : 'listening')
   }
@@ -620,6 +720,8 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     const was = speech
     speech = null
     setTap(null)
+    release(was)
+    was?.settle(false)
     if (was?.playing) Promise.resolve(voice()?.speakStop(was.playing)).catch(() => {})
     player?.stop()
     if (was && !was.ended) stopAnswer()
@@ -652,6 +754,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     fed = 0
     live = null
     heardTo = 0
+    saying = 0
     if (frame) cancelAnimationFrame(frame)
     frame = 0
     document.removeEventListener('keydown', onKey, true)

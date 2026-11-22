@@ -975,12 +975,44 @@ function whenIdle() {
   });
 }
 
+// How long an answer written for voice mode waits to be said before it is
+// kept anyway.
+const VOICE_HOLD_MAX = 20000;
+
+// Words said in voice mode before any of its answer was spoken join the
+// question (voice-mode.js): the longer question takes its place, and the
+// answer starts over with it, so one answer covers it. False when the last
+// question here was not said in voice mode.
+function addToQuestion(question) {
+  const text = String(question || '').trim().slice(0, 4000);
+  const els = [...messagesEl.querySelectorAll('.message')];
+  let at = -1;
+  els.forEach((m, i) => { if (m.dataset.role === 'user') at = i; });
+  const msgEl = els[at];
+  if (!text || !msgEl?._voice || (run && run.sessionId !== currentSessionId)) return false;
+  setBubble(msgEl.querySelector('.msg-bubble'), text);
+  // Memory keeps the question as it was asked in the end.
+  saveToMemory('user', text, currentSessionId);
+  if (run) {
+    // It starts over when it ends (runInference), and its answer so far goes.
+    run.reason = 'restart';
+    run.controller.abort();
+  } else {
+    // Its answer was written but not yet said: it goes, and a new one comes.
+    for (const m of els.slice(at + 1)) m.remove();
+    saveMsgsToLS();
+    runInference();
+  }
+  return true;
+}
+
 // Voice mode (voice-mode.js): over the chat, with its questions and
 // answers in the chat as typed ones are.
 const voiceMode = createVoiceMode({
   root: document.getElementById('chat-panel'),
   voice: voiceBridge,
   send: (text) => send(text, { voice: true }),
+  add: addToQuestion,
   stopAnswer: () => stopAnswer(),
   whenIdle,
   setTap: (tap) => { voiceTap = tap; },
@@ -2527,6 +2559,11 @@ async function runInference() {
     draw();
     const answer = splitThink(assistantContent).answer;
     tap?.end({ answer, aborted: controller.signal.aborted });
+    // A spoken answer is kept once voice mode begins to say it: words said
+    // before that join the question and start it over (addToQuestion).
+    if (tap?.heard && answer.trim() && !controller.signal.aborted) {
+      await Promise.race([untilStop(tap.heard, controller.signal), new Promise(resolve => setTimeout(resolve, VOICE_HOLD_MAX))]).catch(() => {});
+    }
     if (repeated) setStopped(msgEl);
     // Stopped before any words: a quiet note with Retry, no message.
     if (!answer.trim() && controller.signal.aborted) {
@@ -2542,7 +2579,7 @@ async function runInference() {
     }
     // With Automatic, the model that answered, which the route names. The
     // sources go with it, as a list after the answer.
-    if (answer.trim()) await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: msgEl._media?.model || route?.model || modelName(), route, web: msgEl._webNote });
+    if (answer.trim() && me.reason !== 'restart') await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: msgEl._media?.model || route?.model || modelName(), route, web: msgEl._webNote });
   } catch (err) {
     stop();
     thinking.remove();
