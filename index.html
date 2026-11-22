@@ -577,7 +577,11 @@
       .vm-heard:not(:empty)::before { content: 'You: '; font-weight: 600; }
       /* The words so far, while the person talks. */
       .vm-heard.live { color: var(--text); }
-      .vm-said { font-size: 1rem; line-height: 1.5; max-height: 6em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+      /* The answer, drawn from its markdown with its links; the newest words in view. */
+      .vm-said { font-size: 1rem; line-height: 1.5; max-height: 9em; overflow-y: auto; overscroll-behavior: contain; }
+      .vm-said > :first-child { margin-top: 0; }
+      .vm-said > :last-child { margin-bottom: 0; }
+      .vm-said ol, .vm-said ul { display: inline-block; text-align: left; }
       .vm-setup { font-size: 0.9rem; line-height: 1.5; }
       .vm-setup[hidden] { display: none; }
       .vm-link { color: var(--accent); }

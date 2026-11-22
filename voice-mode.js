@@ -8,6 +8,7 @@
 // The circle follows how loud the person is while it listens, and how loud
 // the answer is while it speaks; it breathes slowly while it thinks.
 
+import { liveMarkdown, renderMarkdown } from './markdown.js'
 import { Mic, Player, RATE, SentenceFeed, speechLang } from './voice.js'
 
 // Voice detection gets the microphone a quarter second at a time.
@@ -228,7 +229,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     stage.append(parts.orb, words)
     const captions = el('div', 'vm-captions')
     parts.heard = el('p', 'vm-heard')
-    parts.said = el('p', 'vm-said')
+    parts.said = el('div', 'vm-said md')
     parts.setup = el('p', 'vm-setup')
     parts.setup.hidden = true
     captions.append(parts.heard, parts.said, parts.setup)
@@ -589,14 +590,14 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       delta (text) {
         if (speech !== mine) return
         mine.text += text
-        parts.said.textContent = mine.text.slice(-400)
+        showSaid(mine.text, true)
         for (const sentence of mine.feed.push(text)) line(mine, sentence)
       },
       end ({ answer, aborted } = {}) {
         if (speech !== mine) return
         setTap(null)
         if (aborted) { mine.settle(false); return }
-        if (!mine.text && answer) parts.said.textContent = answer.slice(-400)
+        if (mine.text || answer) showSaid(mine.text || answer)
         if (!mine.text && answer) for (const sentence of mine.feed.push(answer)) line(mine, sentence)
         for (const sentence of mine.feed.flush()) line(mine, sentence)
         mine.ended = true
@@ -667,6 +668,13 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       if (!mine.held || speech !== mine) return
       await new Promise((resolve) => { mine.wake = resolve })
     }
+  }
+
+  // The answer as it comes, drawn from its markdown as typed chat draws it,
+  // so its links open (markdown.js). The newest words stay in view.
+  function showSaid (text, live = false) {
+    parts.said.replaceChildren(renderMarkdown(live ? liveMarkdown(text) : text, document))
+    parts.said.scrollTop = parts.said.scrollHeight
   }
 
   function showSlow (text) {

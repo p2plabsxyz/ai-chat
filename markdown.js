@@ -3,7 +3,7 @@
 //
 // Everything is built as DOM nodes, and what a model writes goes in as text,
 // so no answer can become HTML or run code. Links open only for web, mail and
-// P2P addresses, in a new tab. Images show as links: an answer never loads
+// P2P addresses and PeerSky's own pages (links.js), in a new tab. Images show as links: an answer never loads
 // anything by itself, so it cannot send what is on the page anywhere.
 //
 // parseBlocks and parseInline are pure, for the tests; renderMarkdown builds
@@ -12,6 +12,8 @@
 // An answer can carry text a web page shaped, so every pass is linear in the
 // answer's length: patterns are anchored and never scan twice, each paragraph
 // has a budget for looking ahead for closers, and nesting is bounded.
+
+import { peerskyHref } from './links.js';
 
 const LINK_SCHEMES = /^(https?:|mailto:|hyper:|ipfs:|ipns:)/i;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
@@ -30,6 +32,8 @@ const TABLE_RULE = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t
 const MATH_OPEN = /^ {0,3}(\$\$|\\\[)(.*)$/;
 // Bare web addresses become links; what ends a sentence stays out of them.
 const BARE_URL = /(?:https?:\/\/)[^\s<>"'`]+/iy;
+// And PeerSky's own pages, written out ("peersky://p2p/p2pmd/").
+const BARE_PEERSKY = /peersky:\/\/[a-z0-9/_-]{0,48}/iy;
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', rarr: '→', larr: '←', times: '×', divide: '÷', deg: '°', plusmn: '±' };
 
 // --- Blocks ---
@@ -310,6 +314,7 @@ function decodeEntities (text) {
 
 export function safeHref (href) {
   const url = String(href || '').trim();
+  if (/^peersky:/i.test(url)) return peerskyHref(url);
   return LINK_SCHEMES.test(url) && !/[\s<>"]/.test(url) ? url : null;
 }
 
@@ -565,8 +570,9 @@ export function parseInline (src, depth = 0, budget = null) {
 
     if (c === '<') {
       const rest = src.slice(i, i + 4096);
-      const auto = /^<((?:https?|mailto|hyper|ipfs|ipns):[^\s<>]*)>/i.exec(rest);
-      if (auto && safeHref(auto[1])) { push({ type: 'link', href: auto[1], children: [{ type: 'text', text: auto[1] }] }); i += auto[0].length; continue; }
+      const auto = /^<((?:https?|mailto|hyper|ipfs|ipns|peersky):[^\s<>]*)>/i.exec(rest);
+      const href = auto && safeHref(auto[1]);
+      if (href) { push({ type: 'link', href, children: [{ type: 'text', text: auto[1] }] }); i += auto[0].length; continue; }
       const br = /^<br[ \t]*\/?>/i.exec(rest);
       if (br) { push({ type: 'br' }); i += br[0].length; continue; }
     }
@@ -578,6 +584,13 @@ export function parseInline (src, depth = 0, budget = null) {
         const url = trimUrl(m[0]);
         if (safeHref(url)) { push({ type: 'link', href: url, children: [{ type: 'text', text: url }] }); i += url.length; continue; }
       }
+    }
+
+    if ((c === 'p' || c === 'P') && !/[\p{L}\p{N}/]/u.test(src[i - 1] || '')) {
+      BARE_PEERSKY.lastIndex = i;
+      const m = BARE_PEERSKY.exec(src);
+      const href = m && safeHref(trimUrl(m[0]));
+      if (href) { const url = trimUrl(m[0]); push({ type: 'link', href, children: [{ type: 'text', text: url }] }); i += url.length; continue; }
     }
 
     if (c === '*' || c === '_' || (c === '~' && src[i + 1] === '~')) {
