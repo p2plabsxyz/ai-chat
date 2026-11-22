@@ -13,7 +13,7 @@ import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seco
 import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
 import { openAnswer } from './places.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
-import { memoryContext } from './memory.js';
+import { appsAsked, memoryContext, withAppEntries } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
 import {
   WEB_RESERVE, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -31,6 +31,8 @@ const SYSTEM_PROMPT =
 const APP_ID  = 'ai-chat';
 // How many of the newest memory entries a question's memory is picked from.
 const MEMORY_LOOKBACK = 200;
+// And how many of an app's own newest, for a question that names the app.
+const APP_LOOKBACK = 40;
 const LS_SID  = 'ai-chat-sid';
 const LS_MSGS = 'ai-chat-msgs-v1';
 const LS_PINS   = 'ai-chat-pinned';
@@ -1707,10 +1709,17 @@ async function buildMemoryContext(sessionId, contextTokens = 8192, question = ''
   if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return '';
   try {
     const recent = await window.llmMemory.list({ limit: MEMORY_LOOKBACK });
+    // A question naming an app (P2PMD, PeerPad) gets that app's newest work
+    // too, however many other chats came since (memory.js).
+    let merged = Array.isArray(recent) ? recent : [];
+    for (const appId of appsAsked(question)) {
+      try { merged = withAppEntries(merged, await window.llmMemory.list({ appId, limit: APP_LOOKBACK })); } catch {}
+    }
     // At most a seventh of what the model reads at once: the question, its
     // files, a web search's pages and the answer need the rest.
     const room = Math.floor((Number.isInteger(contextTokens) && contextTokens >= 512 ? contextTokens : 8192) / 7 * 3.5);
-    return memoryContext(Array.isArray(recent) ? recent : [], question, { room });
+    // This chat's own messages go with the question already.
+    return memoryContext(merged, question, { room, sessionId });
   } catch { return ''; }
 }
 
