@@ -147,6 +147,23 @@ export const SERVICES =
   'Never name maps, search, chat or file services from big tech companies, not even as an example. ' +
   'For notes, chat, sharing files or music, point to PeerSky\'s own apps: P2PMD, PeerChat, Hyperdrive and PeerTunes.'
 
+// Asks whose answer may point to a service: places, ways and trips, apps
+// and tools, sharing, chat, music and notes. Only these get SERVICES: in
+// every prompt, it sent 2 of 18 answers to everyday asks ("pick a gift",
+// "a study plan") to PeerSky's apps, which none of them did without it.
+const SERVICE_ASKS = new RegExp('\\b(?:' + [
+  'maps?', 'directions?', 'routes?', 'navigat\\w*', 'get (?:to|from)', 'go (?:to|from)', 'reach', 'near me', 'nearby', 'closest', 'where (?:is|are)', 'address',
+  'trips?', 'travel\\w*', 'hikes?', 'hiking', 'visit\\w*', 'tours?',
+  'apps?', 'applications?', 'software', 'tools?', 'services?', 'websites?', 'sites?', 'search engines?', 'search for', 'browsers?',
+  'share', 'sharing', 'send', 'transfer', 'upload', 'back ?up', 'cloud', 'storage',
+  'music', 'songs?', 'playlists?', 'listen to', 'stream\\w*', 'chat with', 'messag\\w*', 'video calls?', 'notes?', 'note-taking', 'documents?'
+].join('|') + ')\\b', 'i')
+
+/** Whether an answer to this question may point to a service (SERVICES). */
+export function servicesAsked (question) {
+  return SERVICE_ASKS.test(String(question ?? '').slice(0, 2000))
+}
+
 /** Under Thinking when no words have come for a while (llm-chat.js). */
 export const SLOW_NOTE = 'Local models run on your devices, so this can take a little longer. Thanks for waiting.'
 

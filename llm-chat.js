@@ -15,7 +15,7 @@ import { openAnswer } from './places.js';
 import { asksPrivacy, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { appsAsked, memoryContext, withAppEntries } from './memory.js';
-import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, slowAfter, trustLine } from './start.js';
+import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   WEB_RESERVE, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
   stepText, webNote, webOn, webTitle, withSources
@@ -26,8 +26,7 @@ const SYSTEM_PROMPT =
   'PeerSky is a local-first, peer-to-peer browser created by P2P Labs. ' +
   'You value privacy, decentralization, autonomy, and community-driven publishing. ' +
   'Give smart, accurate answers. If unclear, say so. ' +
-  'Never help with harmful, illegal, or privacy-violating activities. ' +
-  SERVICES;
+  'Never help with harmful, illegal, or privacy-violating activities.';
 
 const APP_ID  = 'ai-chat';
 // How many of the newest memory entries a question's memory is picked from.
@@ -2457,7 +2456,9 @@ async function runInference() {
     // A question about privacy or security is answered from PeerSky's own
     // facts, true for the way AI is set up here (privacy.js).
     const facts = !made && asksPrivacy(question) ? '\n\n' + privacyFacts({ builtin, publicMesh: publicMeshOn(info?.route) }) : '';
-    const request = made ? null : await buildRequest(SYSTEM_PROMPT + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
+    // An ask whose answer may point to a service: private, open ones (start.js SERVICES).
+    const services = !made && !facts && servicesAsked(question) ? ' ' + SERVICES : '';
+    const request = made ? null : await buildRequest(SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, search || auto, chat);
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     if (request?.empty) throw new Error(NOTHING_FIT);
     if (request && !controller.signal.aborted) {
