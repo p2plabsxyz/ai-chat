@@ -14,7 +14,7 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { asksPrivacy, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
-import { appsAsked, asksRecent, memoryContext, withAppEntries } from './memory.js';
+import { appsAsked, asksRecent, meshEntries, memoryContextWith, wantsMemory, withAppEntries } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -324,6 +324,7 @@ function messageRecord(m) {
   }
   if (m._route) rec.route = m._route;
   if (m._webNote) rec.web = m._webNote;
+  if (m._memoryFrom) rec.memoryFrom = m._memoryFrom;
   if (m._attached?.length) rec.files = m._attached.map(f => ({ name: f.name, kind: f.kind }));
   // A picture or audio file it carries (kept in media.js, on this computer),
   // and an answer stopped for repeating itself.
@@ -1611,6 +1612,7 @@ function addMessage(role, content, save = true, route = null, attached = null, w
     // Drawn before it was in the message: its sources go under it now.
     showSources(bubble, bubble._sources || []);
     if (typeof webReason === 'string') setWebNote(div, webReason);
+    if (Array.isArray(extra?.memoryFrom)) setMemoryNote(div, extra.memoryFrom.map(n => String(n).slice(0, 40)));
     // A saved error keeps its button. An answer that only starts with the
     // same words gets none: errors are saved behind the warning sign.
     const saved = /^⚠️? /.test(content || '');
@@ -1708,23 +1710,56 @@ function stopAnswer() {
 
 // The memory that bears on the question (memory.js): only that goes with
 // it, never every recent entry, which a small model took for the subject.
+// With the person's other devices sharing their memory with this computer,
+// what they remember about the question is picked from too, each line
+// marked with its device. Gives { text, devices }: devices, the other
+// devices whose memory it used.
 async function buildMemoryContext(sessionId, contextTokens = 8192, question = '') {
-  // An incognito chat reads no memory.
-  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return '';
+  const none = { text: '', devices: [] };
+  // An incognito chat reads no memory, here or on other devices.
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return none;
   try {
-    const recent = await window.llmMemory.list({ limit: MEMORY_LOOKBACK });
+    const [recent, shared] = await Promise.all([window.llmMemory.list({ limit: MEMORY_LOOKBACK }), fromDevices(question)]);
     // A question naming an app (P2PMD, PeerPad) gets that app's newest work
     // too, however many other chats came since (memory.js).
     let merged = Array.isArray(recent) ? recent : [];
     for (const appId of appsAsked(question)) {
       try { merged = withAppEntries(merged, await window.llmMemory.list({ appId, limit: APP_LOOKBACK })); } catch {}
     }
+    if (shared.length) merged = withAppEntries(merged, shared);
     // At most a seventh of what the model reads at once: the question, its
     // files, a web search's pages and the answer need the rest.
     const room = Math.floor((Number.isInteger(contextTokens) && contextTokens >= 512 ? contextTokens : 8192) / 7 * 3.5);
     // This chat's own messages go with the question already.
-    return memoryContext(merged, question, { room, sessionId });
-  } catch { return ''; }
+    return memoryContextWith(merged, question, { room, sessionId });
+  } catch { return none; }
+}
+
+// What the person's other devices remember about the question, from those
+// that share their memory with this computer, as entries marked with the
+// device. Only a question memory may answer goes to them, and never for
+// longer than DEVICES_WAIT.
+const DEVICES_WAIT = 3000;
+async function fromDevices(question) {
+  if (!window.llmMemory?.fromDevices || !wantsMemory(question)) return [];
+  const late = new Promise(resolve => setTimeout(() => resolve(null), DEVICES_WAIT));
+  const got = await Promise.race([Promise.resolve(window.llmMemory.fromDevices({ question: String(question).slice(0, 500) })).catch(() => null), late]);
+  return meshEntries(got?.items);
+}
+
+// "From what Studio remembers": above an answer that used another device's
+// memory, as the web note is.
+function setMemoryNote(msgEl, devices) {
+  const names = (Array.isArray(devices) ? devices : []).filter(n => typeof n === 'string' && n).slice(0, 4);
+  msgEl._memoryFrom = names.length ? names : null;
+  let note = msgEl.querySelector('.memory-note');
+  if (!names.length) { note?.remove(); return; }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'web-note memory-note';
+    msgEl.querySelector('.msg-role').after(note);
+  }
+  note.textContent = 'From what ' + names.join(' and ') + ' remembers';
 }
 
 // What PeerSky says of the model picked, for the Thinking line and which
@@ -2488,7 +2523,9 @@ async function runInference() {
       showDevices(devicesText(cleanRoute(info?.route)));
     }
     // A reply to AI Chat's own question goes with the ask it answers.
-    const memCtx  = made ? '' : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'));
+    const memory  = made ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'));
+    const memCtx  = memory.text;
+    setMemoryNote(msgEl, memory.devices);
     // A question about privacy or security is answered from PeerSky's own
     // facts, true for the way AI is set up here (privacy.js).
     const facts = !made && asksPrivacy(question) ? '\n\n' + privacyFacts({ builtin, publicMesh: publicMeshOn(info?.route) }) : '';
