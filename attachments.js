@@ -532,8 +532,15 @@ function pageOf (name) {
  * @param {{ moreContext?: number, files?: number }} [opts] moreContext:
  *   how many tokens the model and this computer could read at once.
  */
-export function fileNoteLines ({ left = [], cut = [], read = [], noVision = [] } = {}, { moreContext = 0 } = {}) {
+export function fileNoteLines ({ left = [], cut = [], read = [], noVision = [], room = null } = {}, { moreContext = 0 } = {}) {
   const lines = []
+  // What the model did not read so that the files would fit.
+  const skipped = Number.isInteger(room?.messages) && room.messages > 0 ? room.messages : 0
+  const gone = [
+    ...(skipped ? [skipped === 1 ? 'the oldest message of this chat' : `the ${skipped} oldest messages of this chat`] : []),
+    ...(room?.memory ? ['what it remembers of other chats'] : [])
+  ]
+  if (gone.length) lines.push(`To make room for ${left.length ? 'what fit' : 'this'}, the model did not read ${gone.join(' or ')}.`)
   const unique = (list) => [...new Set(list.map(cleanName))]
   const more = moreContext > 0
     ? ` Your model and this computer can read more at once: raise Context length to ${moreContext.toLocaleString('en-US')} in Settings > AI / LLMs.`

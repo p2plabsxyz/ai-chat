@@ -9,6 +9,10 @@ export const WEB_KEY = 'peersky:ai-chat:web'
 // most 12,000 characters of pages (lib/web DEFAULTS.maxChars), with its
 // instructions and each source's title and address.
 export const WEB_RESERVE = { tokens: 3800, bytes: 16 * 1024 }
+// Less for a question with files, which the model may not search at all and
+// which needs a link more than pages: its pictures keep their size, and a
+// page's small print stays readable.
+export const FILES_WEB_RESERVE = { tokens: 1500, bytes: 8 * 1024 }
 const MAX_SOURCES = 12
 
 export function webOn (storage = globalThis.localStorage) {
@@ -131,10 +135,29 @@ export function webTitle (on) {
  */
 export function webNote (reason) {
   if (reason === 'auto') return 'Web search is on now, since this needs the web.'
+  // Kept with answers from before questions with files could be searched.
   if (reason === 'files') return 'Web search stays off for questions with files, so nothing from them leaves this computer.'
+  if (typeof reason === 'string' && reason.startsWith(FILES_NOTE)) {
+    let words = []
+    try {
+      words = searchWords(JSON.parse(reason.slice(FILES_NOTE.length)))
+    } catch {}
+    const what = words.length ? `: ${words.map((q) => `“${q}”`).join(', ')}` : ''
+    return `Searched the web for words from your files${what}. The files themselves stayed on this computer.`
+  }
   if (reason === 'blocked' || reason === 'offline') return 'Could not search the web, so this answer is from the model alone.'
   if (reason === 'no-results') return 'The web search found nothing, so this answer is from the model alone.'
   return ''
+}
+
+// A question with files that was searched: its note names the words, kept
+// in the reason, which is saved with the answer.
+const FILES_NOTE = 'files:'
+// The model wrote them: no direction or other format characters either, so
+// they read as they are.
+const searchWords = (list) => (Array.isArray(list) ? list : []).map((q) => plain(String(q ?? '').replace(/\p{Cf}/gu, ''), 120)).filter(Boolean).slice(0, 3)
+export function filesNote (queries) {
+  return FILES_NOTE + JSON.stringify(searchWords(queries))
 }
 
 // The reason a search's end gives for a note: only when it searched and

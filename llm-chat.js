@@ -17,7 +17,7 @@ import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { appsAsked, asksRecent, memoryContext, withAppEntries } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
-  WEB_RESERVE, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
+  FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
   stepText, webNote, webOn, webTitle, withSources
 } from './web.js';
 
@@ -1774,16 +1774,45 @@ async function shrunk(item, side) {
  */
 // chat: the answer's own chat's messages, as they were when it started:
 // the person may be in another chat by the time this runs.
-async function buildRequest(system, info, answerEl, search = false, chat = null) {
+async function buildRequest(system, info, answerEl, search = false, chat = null, { lean = null } = {}) {
   // An answer stopped before any words is not part of what the model reads.
-  const els = (chat || [...messagesEl.querySelectorAll('.message')])
+  const all = (chat || [...messagesEl.querySelectorAll('.message')])
     .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !bubbleText(m.querySelector('.msg-bubble')).trim()));
+  let lastAnswer = -1;
+  all.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
+  const fresh = all.slice(lastAnswer + 1).filter(m => m.dataset.role === 'user');
+  // The question's own files come first. When they do not fit beside the
+  // whole chat, the chat's oldest messages are left out, then the memory
+  // (lean: the system text without it), until they do. A long chat used to
+  // keep every old message and leave out the picture just sent.
+  const firstFresh = all.indexOf(fresh[0]);
+  let request = null;
+  for (const text of lean && lean !== system ? [system, lean] : [system]) {
+    for (let skip = 0; skip <= Math.max(0, firstFresh); skip++) {
+      request = await requestFor(text, info, all.slice(skip), fresh, search);
+      request.skipped = skip;
+      request.lean = text !== system;
+      if (request.fits || !fresh.some(m => m._files?.length)) return withRoomNote(request, fresh);
+    }
+  }
+  return withRoomNote(request, fresh);
+}
+
+// The question's note says what was left out to make room for its files.
+function withRoomNote(request, fresh) {
+  const last = fresh[fresh.length - 1];
+  if (last && (request.skipped || request.lean) && request.notes.has(last)) {
+    request.notes.get(last).room = { messages: request.skipped, memory: request.lean };
+  }
+  return request;
+}
+
+async function requestFor(system, info, els, fresh, search) {
   const vision = info?.vision === true;
   const remote = modelMenu.builtin && mayLeave(cleanRoute(info?.route), info);
   const texts = els.map(m => bubbleText(m.querySelector('.msg-bubble')));
   let lastAnswer = -1;
   els.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
-  const fresh = els.slice(lastAnswer + 1).filter(m => m.dataset.role === 'user');
   const older = els.slice(0, lastAnswer + 1).filter(m => m._files?.length);
   // The question being answered: an earlier file's parts are picked for it
   // too, so a follow-up about another part of a long PDF finds it.
@@ -1791,10 +1820,12 @@ async function buildRequest(system, info, answerEl, search = false, chat = null)
 
   let usedTokens = textTokens(system) + 8;
   let usedBytes = utf8Length(system) + 64;
-  // A web search adds its pages to the request: room is kept for them.
+  // A web search adds its pages to the request: room is kept for them, less
+  // for a question with files ('files').
   if (search) {
-    usedTokens += WEB_RESERVE.tokens;
-    usedBytes += WEB_RESERVE.bytes;
+    const reserve = search === 'files' ? FILES_WEB_RESERVE : WEB_RESERVE;
+    usedTokens += reserve.tokens;
+    usedBytes += reserve.bytes;
   }
   for (const t of texts) {
     usedTokens += textTokens(t) + 8;
@@ -1854,7 +1885,9 @@ async function buildRequest(system, info, answerEl, search = false, chat = null)
     const c = messages[els.indexOf(m) + 1].content;
     return typeof c === 'string' ? !c.trim() : false;
   });
-  return { messages, notes, noVision, empty };
+  // Every file of the question went, whole or in part.
+  const fits = fresh.every(m => !(notes.get(m)?.left.length));
+  return { messages, notes, noVision, empty, fits };
 }
 
 // Under a question: which of its files the model did not see, or read in
@@ -1864,8 +1897,8 @@ async function buildRequest(system, info, answerEl, search = false, chat = null)
 // than now.
 function showFileNotes(notes, noVision, moreContext = 0) {
   for (const m of new Set([...notes.keys(), ...noVision.keys()])) {
-    const { left = [], cut = [], read = [] } = notes.get(m) || {};
-    setFilesNote(m, fileNoteLines({ left, cut, read, noVision: noVision.get(m) || [] }, { moreContext }).join(' '));
+    const { left = [], cut = [], read = [], room = null } = notes.get(m) || {};
+    setFilesNote(m, fileNoteLines({ left, cut, read, noVision: noVision.get(m) || [], room }, { moreContext }).join(' '));
   }
 }
 
@@ -2259,8 +2292,10 @@ async function runInference() {
 
   const builtin = modelMenu.builtin;
   const model   = modelMenu.value;
-  // A question with files is about them, and search words written from it
-  // could carry part of a file to DuckDuckGo, so it is never searched.
+  // A question with files is searched only when it asks for something on
+  // the web about them, such as a paper's PDF: the model sees the files and
+  // decides, and writes the search words from them (the AI mesh's
+  // webSearch files). Nothing else about a file leaves this computer.
   const fresh   = hasFreshFiles();
   // This chat's messages, before the answer joins them: what its request
   // is built from, whichever chat is shown by then.
@@ -2284,8 +2319,9 @@ async function runInference() {
   // prices...) turns it on: PeerSky decides strictly (the AI mesh's
   // webSearch strict).
   const auto    = !search && searchAvailable() && !fresh && !askFirst;
+  // With files, the globe on or off: searched only if the model says so.
+  const fileSearch = fresh && searchAvailable() && !askFirst && !spoken;
   me.msgEl = addMessage('assistant', '', false);
-  if (web && searchAvailable() && fresh) setWebNote(me.msgEl, 'files');
   const msgEl  = me.msgEl;
   const bubble = msgEl.querySelector('.msg-bubble');
   const thinking = document.createElement('span');
@@ -2462,8 +2498,10 @@ async function runInference() {
     // web search, whose "could not check the web" led a small model to say
     // it could not know, and no PeerSky docs on the app it names.
     const fromMemory = !!memCtx && asksRecent(question);
-    const webAsk = (search || auto) && !fromMemory;
-    const request = made ? null : await buildRequest(SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memCtx + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : ''), info, msgEl, webAsk, chat);
+    const webAsk = (search || auto || fileSearch) && !fromMemory;
+    const systemWith = (memory) => SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memory + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : '');
+    // Without the memory, for a question whose files need its room.
+    const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null });
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     if (request?.empty) throw new Error(NOTHING_FIT);
     if (request && !controller.signal.aborted) {
@@ -2471,6 +2509,11 @@ async function runInference() {
       // Another server than the built-in engine answers with its own model.
       if (builtin) args.model = model;
       if (auto && webAsk) args.strict = true;
+      // The model sees the files and searches only for what they show.
+      if (fileSearch && webAsk) {
+        args.strict = true;
+        args.files = true;
+      }
       if (spoken) args.maxTokens = VOICE_MAX_TOKENS;
       if (fromMemory) args.docs = false;
       // The question this one replies to: with the globe off, a reply
@@ -2507,7 +2550,9 @@ async function runInference() {
         if (chunk.search.step === 'reading' && Array.isArray(chunk.search.sources)) showSources(bubble, chunk.search.sources);
         if (searching.done) {
           sources = searching.done.sources;
-          setWebNote(msgEl, noteReason(searching.done) || (turnedOn ? 'auto' : null));
+          // Searched for a question with files: the words searched, which
+          // came from them, are named. The files themselves did not go.
+          setWebNote(msgEl, fileSearch && searching.done.searched ? filesNote(searching.queries) : noteReason(searching.done) || (turnedOn ? 'auto' : null));
           showSources(bubble, sources);
         }
         continue;
