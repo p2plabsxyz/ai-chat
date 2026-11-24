@@ -50,18 +50,49 @@ export function appsAsked (question) {
   return MEMORY_APPS.filter((app) => app.says.test(text)).map((app) => app.appId)
 }
 
+// What may come before the first word of a line: list marks and numbers.
+const LIST_MARKS = /^\s*(?:[-*+#>]+\s*|\d+[.)]\s*)*$/
+const SPACE = /\s/
+
+// Whether only blanks lie between a sentence's end (. ! ? :) and `at`, on
+// the line that starts at `start`.
+function endsSentence (value, start, at) {
+  let i = at - 1
+  while (i >= start && SPACE.test(value[i])) i--
+  return i >= start && '.!?:'.includes(value[i])
+}
+
 // The words that can say what a text is about, each once, with whether it
 // is a name: capitalized inside a sentence ("Kyoto"), or with a digit in it
 // ("P2PMD").
+//
+// One pass: the line a word is on is followed as the words go, never looked
+// for again from each word. Looked for from each word, a long line cost its
+// length for every word on it: seconds for one entry of 120,000
+// characters, in the main process each time another device asked what this
+// one remembers.
 function topicWords (text) {
   const out = new Map()
   const value = String(text || '').slice(0, MAX_TEXT)
+  // Where the line of the words now starts, where the next one does, and
+  // whether a word with a letter in it came before on it (then no word
+  // after it on that line can open it).
+  let lineStart = 0
+  let nextBreak = value.indexOf('\n')
+  let wordBefore = false
   for (const match of value.matchAll(WORD)) {
+    const at = match.index
+    if (nextBreak !== -1 && nextBreak < at) {
+      lineStart = value.lastIndexOf('\n', at - 1) + 1
+      nextBreak = value.indexOf('\n', at)
+      wordBefore = false
+    }
+    const first = !wordBefore
+    if (!/^\d+$/.test(match[0])) wordBefore = true
     const raw = match[0].replace(/['’-]+$/, '')
     const word = raw.toLowerCase()
     if (word.length < MIN_WORD || COMMON.has(word) || /^\d+$/.test(word)) continue
-    const before = value.slice(Math.max(0, value.lastIndexOf('\n', match.index - 1) + 1), match.index)
-    const opening = /^\s*(?:[-*+#>]+\s*|\d+[.)]\s*)*$/.test(before) || /[.!?:]\s*$/.test(before)
+    const opening = (first && LIST_MARKS.test(value.slice(lineStart, at))) || endsSentence(value, lineStart, at)
     const name = (raw !== word && !opening) || /\d/.test(word)
     const stem = word.length > 4 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word
     if (!out.has(stem) || name) out.set(stem, { name: name || out.get(stem)?.name === true })
