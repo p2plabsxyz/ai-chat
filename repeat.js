@@ -2,9 +2,10 @@
 // a thousand times, the same line, the same sentence. AI Chat checks the end
 // of an answer as it comes and stops it when it loops, keeping the first
 // copy. The checks look only at the end, a few thousand characters, so they
-// cost little per frame. Code is never checked: lines repeat there for good
-// reasons. Tables, lists and rules of dashes repeat their markup, not their
-// words, so they pass.
+// cost little per frame. Lines in code repeat for good reasons, so code is
+// checked only for one short stretch written hundreds of times on end, such
+// as "0.000..." with no end. Tables, lists and rules of dashes repeat their
+// markup, not their words, so they pass.
 
 // How much of the end is looked at.
 const TAIL = 4000
@@ -23,6 +24,10 @@ const LONG_COPIES = 4
 const MIN_REPEATED = 60
 // The same line this many times in a row.
 const LINE_COPIES = 5
+// In code: a stretch this long or shorter, written out to this many
+// characters. No code needs that; a rule of dashes is a line, not 600.
+const CODE_PERIOD = 8
+const CODE_RUN = 600
 
 const FENCE = /^ {0,3}(?:`{3,}|~{3,})/
 // Words, numbers or emoji: something said, not markup.
@@ -94,6 +99,19 @@ function sameLines (text, base) {
   return { at: base + at, kind: 'line' }
 }
 
+// Inside an unclosed code block: only a run of one short stretch, from
+// what was said before it, counts.
+function codeRun (all) {
+  const base = Math.max(0, all.length - TAIL)
+  const s = all.slice(base).replace(/\s+$/, '')
+  for (let period = 1; period <= CODE_PERIOD; period++) {
+    const { copies, start } = copiesAtEnd(s, period)
+    if (copies * period < CODE_RUN || !/\S/.test(s.slice(s.length - period))) continue
+    return { at: base + start + period, kind: 'run' }
+  }
+  return null
+}
+
 /**
  * Where to cut an answer that loops, or null when it does not.
  * @param {string} text The answer so far.
@@ -103,9 +121,9 @@ function sameLines (text, base) {
 export function repeatCut (text) {
   const all = String(text ?? '')
   if (all.length < MIN_REPEATED) return null
-  // Inside an unclosed code block nothing is checked.
+  // Inside an unclosed code block only a runaway run is.
   const fence = openFenceAt(all)
-  if (fence !== -1) return null
+  if (fence !== -1) return codeRun(all)
   const base = Math.max(0, all.length - TAIL)
   const tail = all.slice(base)
   const s = tail.replace(/\s+$/, '')
