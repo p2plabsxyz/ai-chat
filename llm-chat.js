@@ -1098,11 +1098,24 @@ fileInput.addEventListener('change', () => {
 });
 
 
-document.getElementById('history-search').addEventListener('input', () => {
-  const q = document.getElementById('history-search').value.toLowerCase();
+// Search chats finds the words in a chat's title or in any of its messages,
+// from LLM memory, where the chats are kept.
+let historyQuery = 0;
+document.getElementById('history-search').addEventListener('input', async () => {
+  const q = document.getElementById('history-search').value.trim().toLowerCase().slice(0, 200);
+  const mine = ++historyQuery;
+  let inside = new Set();
+  if (q.length >= 2 && window.llmMemory?.list) {
+    try {
+      const found = await window.llmMemory.list({ appId: APP_ID, search: q });
+      inside = new Set((Array.isArray(found) ? found : []).map(e => e?.sessionId));
+    } catch {}
+  }
+  // A later key press has its own search.
+  if (mine !== historyQuery) return;
   for (const item of historyList.querySelectorAll('.history-item')) {
     const title = item.querySelector('.history-item-title')?.textContent.toLowerCase() || '';
-    item.style.display = q && !title.includes(q) ? 'none' : '';
+    item.style.display = q && !title.includes(q) && !inside.has(item.dataset.sessionId) ? 'none' : '';
   }
 });
 
