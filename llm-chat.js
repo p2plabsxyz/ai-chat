@@ -6,7 +6,7 @@ import {
 } from './attachments.js';
 import { FileProblem, problemLines, readFile, shrinkPicture } from './files.js';
 import { JUMP_AFTER, followAfterScroll, phaseAfter, scrollsUp, whenSent } from './queue.js';
-import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, stageNames, waitText } from './route.js';
+import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, stageNames, waitText, waitsOnDevices } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { Mic, Player, RATE, speechLang } from './voice.js';
 import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seconds } from './media.js';
@@ -2627,6 +2627,10 @@ async function runInference() {
       if ('waiting' in chunk) {
         waitWords = chunk.waiting ? waitText(chunk.waiting) : '';
         showThinking();
+        // Short of memory, busy or loading: the memory the plan counts on
+        // those devices is not in use yet, so the line under the answer
+        // does not say it is. The route puts it back when the answer starts.
+        if (waitsOnDevices(chunk.waiting)) showDevices('');
         // The waiting line says why it takes long; once it is over, the
         // wait counts again.
         hideSlow();

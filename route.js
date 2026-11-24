@@ -114,13 +114,35 @@ export function labelFor (route, raw = null, { picked = '', entries = [], builti
   return name ? `${name} ${where}` : where.charAt(0).toUpperCase() + where.slice(1)
 }
 
+// Why devices of the person's hold an answer, as they say it (the AI mesh's
+// busy why), in the words of peer-llm's chat.
+const WHY_ONE = { memory: 'is short of memory', slots: 'is busy with other requests', loading: 'is loading the model' }
+const WHY_MANY = { memory: 'are short of memory', slots: 'are busy with other requests', loading: 'are loading the model' }
+
 /**
  * The Thinking line while an answer waits its turn, or '' once it does not:
- * { reason: 'memory' | 'busy', ahead } as PeerSky passes it on.
+ * { reason: 'memory' | 'busy', ahead, why, devices } as PeerSky passes it on.
+ * devices are the person's devices it waits on, by name, each with why when
+ * it says: "Studio is short of memory, waiting...". A stranger's device on
+ * the public mesh is never named and says no why: the words stay general.
  */
 export function waitText (waiting) {
   if (!waiting || typeof waiting !== 'object') return ''
-  if (waiting.reason === 'busy') return 'Waiting: your devices are busy\u2026'
+  const names = (Array.isArray(waiting.devices) ? waiting.devices : [])
+    .map((d) => String(d?.name || '').replace(/\s+/g, ' ').trim().slice(0, 30)).filter(Boolean)
+  const who = names.length <= 2 ? names.join(' and ') : `${names[0]} and ${names.length - 1} more`
+  const one = names.length === 1
+  if (who && Object.hasOwn(WHY_ONE, waiting.why)) return `${who} ${(one ? WHY_ONE : WHY_MANY)[waiting.why]}, waiting\u2026`
+  if (waiting.reason === 'busy') return who ? `${who} ${one ? 'is' : 'are'} busy, waiting\u2026` : 'Waiting: your devices are busy\u2026'
   const ahead = Number.isInteger(waiting.ahead) && waiting.ahead > 0 ? ` (${waiting.ahead} ahead)` : ''
-  return `Waiting for another answer to finish\u2026${ahead}`
+  return `Waiting for another answer${who ? ` on ${who}` : ''} to finish\u2026${ahead}`
+}
+
+/**
+ * Whether a wait is for devices that hold no memory for the answer yet:
+ * short of memory, busy with other requests or still loading the model.
+ * The memory the plan counts on them is not in use then.
+ */
+export function waitsOnDevices (waiting) {
+  return !!waiting && typeof waiting === 'object' && Object.hasOwn(WHY_ONE, waiting.why) && Array.isArray(waiting.devices) && waiting.devices.length > 0
 }
