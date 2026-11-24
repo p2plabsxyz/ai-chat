@@ -2535,7 +2535,10 @@ async function runInference() {
     // web search, whose "could not check the web" led a small model to say
     // it could not know, and no PeerSky docs on the app it names.
     const fromMemory = !!memCtx && asksRecent(question);
-    const webAsk = (search || auto || fileSearch) && !fromMemory;
+    // Nor one about privacy, answered from PeerSky's facts: with the globe
+    // on, pages about other apps' security led a small model to say there
+    // was no browser called PeerSky.
+    const webAsk = (search || auto || fileSearch) && !fromMemory && !facts;
     const systemWith = (memory) => SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memory + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : '');
     // Without the memory, for a question whose files need its room.
     const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null });
