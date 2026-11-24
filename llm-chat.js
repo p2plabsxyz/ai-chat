@@ -14,7 +14,7 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { asksPrivacy, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
-import { appsAsked, asksRecent, meshEntries, memoryContextWith, wantsMemory, withAppEntries } from './memory.js';
+import { appsAsked, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -298,7 +298,8 @@ function showNoGenerator(bubble, text = NO_GENERATOR) {
 // A short note above an answer the web could not help with.
 function setWebNote(msgEl, reason) {
   msgEl._webNote = reason || null;
-  let note = msgEl.querySelector('.web-note');
+  // Its own note: "From what Studio remembers" (memory-note) stays.
+  let note = msgEl.querySelector('.web-note:not(.memory-note)');
   const text = webNote(reason);
   if (!text) { note?.remove(); return; }
   if (!note) {
@@ -326,6 +327,8 @@ function messageRecord(m) {
   if (m._webNote) rec.web = m._webNote;
   if (m._memoryFrom) rec.memoryFrom = m._memoryFrom;
   if (m._attached?.length) rec.files = m._attached.map(f => ({ name: f.name, kind: f.kind }));
+  // A question memory does not have yet: it goes there with its answer.
+  if (m._unkept) rec.unkept = true;
   // A picture or audio file it carries (kept in media.js, on this computer),
   // and an answer stopped for repeating itself.
   if (m._media) rec.media = m._media;
@@ -1000,8 +1003,9 @@ function addToQuestion(question) {
   const msgEl = els[at];
   if (!text || !msgEl?._voice || (run && run.sessionId !== currentSessionId)) return false;
   setBubble(msgEl.querySelector('.msg-bubble'), text);
-  // Memory keeps the question as it was asked in the end.
-  saveToMemory('user', text, currentSessionId);
+  // Memory keeps the question as it was asked in the end, with the answer
+  // that comes now (keepQuestions).
+  msgEl._unkept = true;
   if (run) {
     // It starts over when it ends (runInference), and its answer so far goes.
     run.reason = 'restart';
@@ -1479,6 +1483,9 @@ async function send(given, { voice = false } = {}) {
     const msgEl = addMessage('user', text, false, null, attached);
     msgEl._voice = voice === true;
     msgEl._files = files.flatMap(f => f.items);
+    // Memory keeps it with its answer, once one comes (keepQuestions): a
+    // question nothing answered, as with no model yet, is not kept.
+    msgEl._unkept = true;
     const sessionId = currentSessionId;
     const action = whenSent(run ? run.phase : null);
     if (action === 'queue') {
@@ -1493,8 +1500,6 @@ async function send(given, { voice = false } = {}) {
     } else if (action === 'send') {
       runInference();
     }
-    // Not waited for: a message sent right after this one goes at once.
-    saveToMemory('user', text, sessionId, { files: attached.map(f => f.name) });
   } finally {
     sending = false;
     sendBtn.classList.remove('waiting');
@@ -1620,6 +1625,7 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   // A question that is only files shows no empty bubble.
   if (role === 'user' && !content && filesEl) bubble.hidden = true;
   if (role === 'user' && typeof extra?.filesNote === 'string') setFilesNote(div, extra.filesNote.slice(0, 2000));
+  if (role === 'user' && extra?.unkept === true) div._unkept = true;
   if (role === 'assistant') {
     setMessageRoute(div, cleanRoute(route));
     // Drawn before it was in the message: its sources go under it now.
@@ -1968,7 +1974,7 @@ function setFilesNote(m, text) {
 // An answer that finished after its chat was left, saved where that chat
 // is: the chat as it was kept on the shelf, in its order, messages that
 // waited for the next answer included.
-function saveAnswerTo(sessionId, msgEl) {
+function saveAnswerTo(sessionId, msgEl, keptQuestions = false) {
   if (isIncognito(sessionId)) return;
   try {
     const kept = shelf.peek(sessionId)?.els;
@@ -1977,6 +1983,8 @@ function saveAnswerTo(sessionId, msgEl) {
       records = kept.filter(m => m.dataset.role === 'user' || m._stopped || bubbleText(m.querySelector('.msg-bubble'))).map(messageRecord);
     } else {
       records = JSON.parse(localStorage.getItem(`${LS_MSGS}-${sessionId}`) || '[]');
+      // Its questions went to memory with it; the earlier ones never will.
+      if (keptQuestions) for (const r of records) delete r.unkept;
       if (bubbleText(msgEl.querySelector('.msg-bubble'))) records.push(messageRecord(msgEl));
     }
     localStorage.setItem(`${LS_MSGS}-${sessionId}`, JSON.stringify(records));
@@ -2444,6 +2452,8 @@ async function runInference() {
   let made      = false;
   // Stopped for writing the same thing over and over (repeat.js).
   let repeated  = false;
+  // The questions it answers went to memory with it (keepQuestions).
+  let keptQuestions = false;
   let checkedAt = 0;
   let savedAt   = Date.now();
   // Voice mode listening to this answer, and how much of it it has.
@@ -2544,10 +2554,12 @@ async function runInference() {
     const facts = !made && asksPrivacy(question) ? '\n\n' + privacyFacts({ builtin, publicMesh: publicMeshOn(info?.route) }) : '';
     // An ask whose answer may point to a service: private, open ones (start.js SERVICES).
     const services = !made && !facts && servicesAsked(question) ? ' ' + SERVICES : '';
-    // A question about the person's last work is answered from memory: no
-    // web search, whose "could not check the web" led a small model to say
-    // it could not know, and no PeerSky docs on the app it names.
-    const fromMemory = !!memCtx && asksRecent(question);
+    // A question about the person's last work, or one that points back
+    // ("which rivers did I ask about on my Studio?"), is answered from
+    // memory when memory has it: no web search, whose "could not check the
+    // web" led a small model to say it could not know, and no PeerSky docs
+    // on the app it names.
+    const fromMemory = !!memCtx && (asksRecent(question) || pointsBack(question));
     // Nor one about privacy, answered from PeerSky's facts: with the globe
     // on, pages about other apps' security led a small model to say there
     // was no browser called PeerSky.
@@ -2714,7 +2726,13 @@ async function runInference() {
     }
     // With Automatic, the model that answered, which the route names. The
     // sources go with it, as a list after the answer.
-    if (answer.trim() && me.reason !== 'restart') await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: msgEl._media?.model || route?.model || modelName(), route, web: msgEl._webNote });
+    if (answer.trim() && me.reason !== 'restart') {
+      // The questions it answers go to memory with it, at its time: never
+      // before, so one that got no answer, as with no model yet, is not kept.
+      const ts = new Date().toISOString();
+      keptQuestions = await keepQuestions(chat, sessionId, ts);
+      await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: msgEl._media?.model || route?.model || modelName(), route, web: msgEl._webNote, ts });
+    }
   } catch (err) {
     stop();
     thinking.remove();
@@ -2748,7 +2766,7 @@ async function runInference() {
       }
     } else {
       if (sessionId === currentSessionId) saveMsgsToLS();
-      else saveAnswerTo(sessionId, msgEl);
+      else saveAnswerTo(sessionId, msgEl, keptQuestions);
       // The messages sent while it was written get the next answer,
       // together: now, or in a chat left meanwhile when the person comes
       // back to it (enterChat).
@@ -2861,10 +2879,11 @@ function modelName() {
   return String(modelInfo?.model || '').slice(0, 128);
 }
 
-async function saveToMemory(role, content, sessionId = currentSessionId, { model = modelName(), route = null, files = null, web = null } = {}) {
+// ts: a question and its answer share theirs, so memory sees one exchange.
+async function saveToMemory(role, content, sessionId = currentSessionId, { model = modelName(), route = null, files = null, web = null, ts = null } = {}) {
   // An incognito chat writes nothing to memory.
   if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return;
-  const entry = { appId: APP_ID, sessionId, role, content, model, ts: new Date().toISOString() };
+  const entry = { appId: APP_ID, sessionId, role, content, model, ts: ts || new Date().toISOString() };
   const meta = {};
   if (route) meta.route = route;
   // A question keeps the names of its files, not what is in them.
@@ -2875,6 +2894,19 @@ async function saveToMemory(role, content, sessionId = currentSessionId, { model
   try {
     await window.llmMemory.add(entry);
   } catch {}
+}
+
+// The questions an answer answers, kept in memory just before it and at its
+// time (memory.js questionsToKeep): those sent since the last answer that
+// memory does not have yet. True when it kept any.
+async function keepQuestions(chat, sessionId, ts) {
+  const picked = questionsToKeep(chat.map(m => ({ role: m.dataset.role, kept: !m._unkept })));
+  for (const i of picked) {
+    const m = chat[i];
+    m._unkept = false;
+    await saveToMemory('user', bubbleText(m.querySelector('.msg-bubble')), sessionId, { files: (m._attached || []).map(f => f.name), ts });
+  }
+  return picked.length > 0;
 }
 
 function relTime(ts) {

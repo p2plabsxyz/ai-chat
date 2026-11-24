@@ -17,8 +17,19 @@ const MAX_TEXT = 120000
 const COMMON = new Set(('about above after again against also among another because been before being below between both cannot could does doing down during each every from further have having here hers herself himself into itself just like more most much must myself never only other ought ours over same shall should some such than that their theirs them themselves then there these they this those through under until upon very want were what when where which while whom will with within without would your yours yourself note notes please thanks thank write make made using used need know think good great well really still even maybe sure okay answer question today tomorrow yesterday time thing things something anything everything nothing people person ' +
   'help pick choose give show tell list lists create build find explain describe idea ideas short simple quick easy best kind sort type plan plans start').split(' ').filter(Boolean))
 const WORD = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu
-// A question that points back at what was said before.
-const POINTS_BACK = /\b(?:remember|recall|earlier|last time|previous(?:ly)?|you (?:said|told|wrote|suggested|gave)|i (?:said|told you|asked|wrote|mentioned)|we (?:talked|discussed|spoke)|what did (?:i|you|we))\b/i
+// A question that points back at what was said before: "did I ask about
+// rivers?" too.
+const POINTS_BACK = /\b(?:remember|recall|earlier|last time|previous(?:ly)?|you (?:said|told|wrote|suggested|gave)|i (?:said|told you|asked|wrote|mentioned)|we (?:talked|discussed|spoke)|what did (?:i|you|we)|did (?:i|we) (?:ask|say|write|mention|tell|talk|discuss))\b/i
+// Or that names another of the person's devices: "on my Studio", "from my
+// phone". A name must be capitalized, so "on my mind" is not one.
+const OTHER_DEVICE = /\b(?:on|from) my (?:phone|laptop|computer|desktop|tablet|mac|macbook|iphone|ipad|pc|other devices?)\b/i
+const OTHER_DEVICE_NAME = /\b[Oo]n [Mm]y \p{Lu}|\b[Ff]rom [Mm]y \p{Lu}/u
+
+/** Whether a question points back at what was said before, here or on another device. */
+export function pointsBack (question) {
+  const text = String(question || '').slice(0, 4000)
+  return POINTS_BACK.test(text) || OTHER_DEVICE.test(text) || OTHER_DEVICE_NAME.test(text)
+}
 // A question about what was done last: the newest entries answer it. "What
 // was the last thing we worked on in P2PMD?" got nothing of P2PMD's, since
 // its notes rarely say "P2PMD", and the model said it had no access to them.
@@ -168,27 +179,21 @@ function oneLine (text, max) {
 // The exchanges that bear on a question, closest and newest, shown oldest
 // first: { kept, all, apps, recent, latest }, or null for none. '' or a
 // question with nothing to look for gets null.
-function pickExchanges (entries, question, { sessionId = '' } = {}) {
+// least: how many words an exchange must share with the question, when it
+// shares no name and the question does not point back. Another device's ask
+// (pickMemory) is a recall: one is enough.
+function pickExchanges (entries, question, { sessionId = '', least = 2 } = {}) {
   if (!Array.isArray(entries) || !entries.length) return null
   const text = String(question || '')
   const asked = topicWords(text.slice(0, 4000))
-  const back = POINTS_BACK.test(text)
+  const back = pointsBack(text)
   const apps = appsAsked(text)
   const recent = RECENT.test(text.slice(0, 4000))
   if (!asked.size && !back && !apps.length && !recent) return null
-  // A prompt and its answer, as one: they share their time.
-  const groups = new Map()
-  entries.forEach((entry, index) => {
-    if (!entry || typeof entry.content !== 'string' || entry.role === 'system') return
-    if (sessionId && entry.sessionId === sessionId) return
-    const key = `${entry.device || ''}\0${entry.appId}\0${entry.sessionId || ''}\0${entry.ts || index}`
-    const group = groups.get(key) || { entries: [], index, text: '' }
-    group.entries.push(entry)
-    group.text += '\n' + entry.content.slice(0, MAX_TEXT)
-    groups.set(key, group)
-  })
+  const all = exchangesOf(entries, { sessionId })
+  const need = Math.max(1, least)
   const picked = []
-  for (const group of groups.values()) {
+  for (const group of all) {
     let shared = 0
     let name = false
     for (const word of topicWords(group.text).keys()) {
@@ -196,11 +201,10 @@ function pickExchanges (entries, question, { sessionId = '' } = {}) {
       shared++
       if (asked.get(word).name) name = true
     }
-    if (shared >= 2 || name || (back && shared >= 1)) picked.push({ group, shared })
+    if (shared >= need || name || (back && shared >= 1)) picked.push({ group, shared })
   }
   // The newest of the apps named, or of all for a question about the last
   // work, come before the closest.
-  const all = [...groups.values()]
   const appOf = (group) => group.entries[0]?.appId
   const newest = apps.length ? all.filter((group) => apps.includes(appOf(group))) : recent ? all : []
   const latest = newest.slice(-RELEVANT_EXCHANGES).reverse()
@@ -226,7 +230,43 @@ function pickExchanges (entries, question, { sessionId = '' } = {}) {
  */
 export function wantsMemory (question) {
   const text = String(question || '').slice(0, 4000)
-  return topicWords(text).size > 0 || POINTS_BACK.test(text) || appsAsked(text).length > 0 || RECENT.test(text)
+  return topicWords(text).size > 0 || pointsBack(text) || appsAsked(text).length > 0 || RECENT.test(text)
+}
+
+/**
+ * The exchanges in a list of entries, oldest first: a prompt and the answer
+ * after it in the same app and chat are one, whatever their times (AI Chat
+ * kept a question when it was sent and its answer when it came), as are the
+ * entries that share their time (an app that keeps both at once). Entries
+ * of the chat being answered (sessionId) are left out.
+ */
+function exchangesOf (entries, { sessionId = '' } = {}) {
+  const all = []
+  const byTime = new Map()
+  const last = new Map()
+  entries.forEach((entry, index) => {
+    if (!entry || typeof entry.content !== 'string' || entry.role === 'system') return
+    if (sessionId && entry.sessionId === sessionId) return
+    const chat = `${entry.device || ''}\0${entry.appId}\0${entry.sessionId || ''}`
+    const time = `${chat}\0${entry.ts || index}`
+    let group = byTime.get(time)
+    // An answer goes with the question before it that has none yet.
+    if (!group && entry.role === 'assistant') {
+      const prev = last.get(chat)
+      if (prev?.asked && !prev.answered) group = prev
+    }
+    if (!group) {
+      group = { entries: [], index, text: '', asked: false, answered: false }
+      all.push(group)
+    }
+    group.entries.push(entry)
+    group.text += '\n' + entry.content.slice(0, MAX_TEXT)
+    if (entry.role === 'user') group.asked = true
+    else group.answered = true
+    byTime.set(time, group)
+    last.set(chat, group)
+  })
+  return all
 }
 
 // What this computer gives another of the person's devices that asks what it
@@ -238,37 +278,39 @@ const SHARED_CHARS = 1200
 /**
  * The exchanges that bear on another device's question, as mesh memory
  * items: [{ text, role, app, at }], oldest first, at most `limit`. '' asks
- * for the newest exchanges.
+ * for the newest exchanges. The ask is a recall, so one word it shares is
+ * enough ("rivers"). A question goes with its answer, whole exchanges only,
+ * the newest kept when not all fit; each item of one carries its time, so
+ * the device that asked sees one exchange too.
  * @param {Array<{ appId: string, sessionId?: string, role: string, content: string, ts?: string }>} entries Oldest first.
  */
 export function pickMemory (entries, question, { limit = SHARED_ITEMS } = {}) {
   if (!Array.isArray(entries) || !entries.length) return []
   const own = entries.filter((e) => e && !e.device && typeof e.content === 'string' && (e.role === 'user' || e.role === 'assistant'))
-  let groups
-  if (!String(question || '').trim()) {
-    const byKey = new Map()
-    for (const e of own) {
-      const key = `${e.appId}\0${e.sessionId || ''}\0${e.ts || ''}`
-      if (!byKey.has(key)) byKey.set(key, { entries: [] })
-      byKey.get(key).entries.push(e)
+  const groups = String(question || '').trim()
+    ? pickExchanges(own, question, { least: 1 })?.kept || []
+    : exchangesOf(own).slice(-RELEVANT_EXCHANGES)
+  const max = Math.max(1, Math.min(16, Number.isInteger(limit) ? limit : SHARED_ITEMS))
+  const kept = []
+  let count = 0
+  for (const group of [...groups].reverse()) {
+    const at = Date.parse(group.entries[0]?.ts || '')
+    const items = group.entries.map((e) => ({
+      text: oneOrMore(e.content, SHARED_CHARS),
+      role: e.role,
+      app: typeof e.appId === 'string' && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(e.appId) ? e.appId : 'peersky',
+      ...(Number.isFinite(at) && at > 0 ? { at } : {})
+    })).filter((item) => item.text)
+    if (!items.length) continue
+    if (count + items.length > max) {
+      // One exchange longer than the limit: its first items.
+      if (!kept.length) kept.unshift(items.slice(0, max))
+      break
     }
-    groups = [...byKey.values()].slice(-RELEVANT_EXCHANGES)
-  } else {
-    groups = pickExchanges(own, question)?.kept || []
+    kept.unshift(items)
+    count += items.length
   }
-  const items = []
-  for (const group of groups) {
-    for (const e of group.entries) {
-      const at = Date.parse(e.ts || '')
-      items.push({
-        text: oneOrMore(e.content, SHARED_CHARS),
-        role: e.role,
-        app: typeof e.appId === 'string' && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(e.appId) ? e.appId : 'peersky',
-        ...(Number.isFinite(at) && at > 0 ? { at } : {})
-      })
-    }
-  }
-  return items.slice(-Math.max(1, Math.min(16, limit))).filter((item) => item.text)
+  return kept.flat()
 }
 
 function oneOrMore (text, max) {
@@ -373,4 +415,22 @@ export function withAppEntries (recent, own) {
     out.push(entry)
   }
   return out.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')))
+}
+
+/**
+ * The questions an answer takes to memory with it, as indexes into the
+ * chat's messages before that answer: those since the last answer that
+ * memory does not have yet. A question goes to memory with its answer,
+ * never before, so one that got none (no model yet, an error, a stop before
+ * any word) is never kept. messages: [{ role, kept }], oldest first.
+ */
+export function questionsToKeep (messages) {
+  const list = Array.isArray(messages) ? messages : []
+  let last = -1
+  list.forEach((m, i) => { if (m?.role === 'assistant') last = i })
+  const out = []
+  for (let i = last + 1; i < list.length; i++) {
+    if (list[i]?.role === 'user' && list[i].kept === false) out.push(i)
+  }
+  return out
 }
