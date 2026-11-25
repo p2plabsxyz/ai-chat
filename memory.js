@@ -223,6 +223,34 @@ function pickExchanges (entries, question, { sessionId = '', least = 2 } = {}) {
   return { kept, all, apps, recent, latest }
 }
 
+// Words that say a question asks about the past, not what it is about.
+const PAST = new Set('remember remembered recall recalled earlier previous previously said told wrote written asked mentioned talked discussed spoke suggested gave last latest newest recent recently lately worked working chat chats session sessions conversation conversations'.split(' '))
+
+/**
+ * What a question about the past is about, for the line AI Chat shows while
+ * it reads memory: up to two of the words that say so, as the person wrote
+ * them (['rivers', 'Europe'] of "What did I ask about rivers in Europe?"), or
+ * none when it names nothing. As PeerSky on the phone picks them
+ * (app/ai/ai-memory.mjs aiMemoryAbout).
+ */
+export function memoryAbout (question) {
+  // "on my Studio" names a device, not what it is about.
+  const value = String(question || '').slice(0, 4000).replace(/\b(?:on|from) my \S+/gi, ' ')
+  const out = []
+  const seen = new Set()
+  for (const match of value.matchAll(WORD)) {
+    const raw = match[0].replace(/['’-]+$/, '')
+    const word = raw.toLowerCase()
+    if (word.length < MIN_WORD || COMMON.has(word) || PAST.has(word) || /^\d+$/.test(word) || seen.has(word)) continue
+    seen.add(word)
+    // A capital that only opens a sentence is not the word's own.
+    const opening = !/\S/.test(value.slice(0, match.index)) || /[.!?:]\s*$/.test(value.slice(Math.max(0, match.index - 3), match.index))
+    out.push(raw !== word && !opening ? raw : word)
+    if (out.length === 2) break
+  }
+  return out
+}
+
 /**
  * Whether a question is one memory may answer at all: it has words that say
  * what it is about, points back, names an app or asks about the last work.

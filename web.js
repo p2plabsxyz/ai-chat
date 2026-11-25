@@ -3,6 +3,8 @@
 // saved as, sources included. The document is passed in, so tests run this
 // as it is (test/llm/ai-chat-web.test.js).
 
+import { statusWords } from './status.js'
+
 // Whether web search is on, per computer: on unless turned off.
 export const WEB_KEY = 'peersky:ai-chat:web'
 // Room a search's sources take in the model's context: the AI mesh reads at
@@ -75,10 +77,11 @@ export function cleanSources (list) {
 
 /**
  * How far a search got, from its steps: { phase, queries, searched, pages,
- * done }. done is { searched, reason, sources } once the search is over.
+ * site, done }. site is the first page read's. done is { searched, reason,
+ * sources } once the search is over.
  */
 export function searchStep (state, step) {
-  const s = { phase: '', queries: [], searched: 0, pages: 0, done: null, ...(state || {}) }
+  const s = { phase: '', queries: [], searched: 0, pages: 0, site: '', done: null, ...(state || {}) }
   switch (step?.step) {
     case 'queries':
       return { ...s, phase: 'queries' }
@@ -86,8 +89,10 @@ export function searchStep (state, step) {
       return { ...s, phase: 'searching', queries: (Array.isArray(step.queries) ? step.queries : []).map((q) => plain(q, 120)).filter(Boolean), searched: 0 }
     case 'searched':
       return { ...s, phase: 'searching', searched: s.searched + 1 }
-    case 'reading':
-      return { ...s, phase: 'reading', pages: Array.isArray(step.sources) ? step.sources.length : 0 }
+    case 'reading': {
+      const sources = cleanSources(step.sources)
+      return { ...s, phase: 'reading', pages: sources.length, site: sources[0]?.host || '' }
+    }
     case 'answering':
       return { ...s, phase: 'answering' }
     case 'done':
@@ -106,16 +111,22 @@ export function searchStep (state, step) {
 }
 
 /**
- * The line in place of Thinking while a search runs, or '' when the
- * Thinking line itself should show: while the model picks search words, and
- * once it answers.
+ * The line in place of Thinking while a search runs, as PeerSky on the phone
+ * says it: the search words being written, the words searched for, then the
+ * site of the first page read and how many more. '' once it answers, when
+ * the Thinking line itself shows.
  */
 export function stepText (state) {
+  if (state?.phase === 'queries') return 'Deciding what to search for'
   if (state?.phase === 'searching') {
-    const q = state.queries[Math.min(state.searched, state.queries.length - 1)]
-    return q ? `Searching the web: ${q}` : 'Searching the web'
+    const q = statusWords(state.queries[Math.min(state.searched, state.queries.length - 1)])
+    return q ? `Searching the web for “${q}”` : 'Searching the web'
   }
-  if (state?.phase === 'reading') return state.pages === 1 ? 'Reading 1 page' : `Reading ${state.pages} pages`
+  if (state?.phase === 'reading') {
+    if (!state.site) return 'Reading the pages'
+    const more = state.pages - 1
+    return more > 0 ? `Reading ${state.site} and ${more} more page${more === 1 ? '' : 's'}` : `Reading ${state.site}`
+  }
   return ''
 }
 

@@ -15,6 +15,8 @@ import { openAnswer } from './places.js';
 import { asksPrivacy, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { appsAsked, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
+import { memoryAbout } from './memory.js';
+import { stepFor, stepLine, thinkingLine } from './status.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -1733,12 +1735,13 @@ function stopAnswer() {
 // what they remember about the question is picked from too, each line
 // marked with its device. Gives { text, devices }: devices, the other
 // devices whose memory it used.
-async function buildMemoryContext(sessionId, contextTokens = 8192, question = '') {
+// onAsking: the other devices are being asked, for the Thinking line.
+async function buildMemoryContext(sessionId, contextTokens = 8192, question = '', onAsking = () => {}) {
   const none = { text: '', devices: [] };
   // An incognito chat reads no memory, here or on other devices.
   if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return none;
   try {
-    const [recent, shared] = await Promise.all([window.llmMemory.list({ limit: MEMORY_LOOKBACK }), fromDevices(question)]);
+    const [recent, shared] = await Promise.all([window.llmMemory.list({ limit: MEMORY_LOOKBACK }), fromDevices(question, onAsking)]);
     // A question naming an app (P2PMD, PeerPad) gets that app's newest work
     // too, however many other chats came since (memory.js).
     let merged = Array.isArray(recent) ? recent : [];
@@ -1759,8 +1762,10 @@ async function buildMemoryContext(sessionId, contextTokens = 8192, question = ''
 // device. Only a question memory may answer goes to them, and never for
 // longer than DEVICES_WAIT.
 const DEVICES_WAIT = 3000;
-async function fromDevices(question) {
+async function fromDevices(question, onAsking = () => {}) {
   if (!window.llmMemory?.fromDevices || !wantsMemory(question)) return [];
+  // Said only when PeerSky asks them: with Share memory with my meshes on.
+  try { if (await window.llmMemory.devicesOn?.() === true) onAsking(); } catch {}
   const late = new Promise(resolve => setTimeout(() => resolve(null), DEVICES_WAIT));
   const got = await Promise.race([Promise.resolve(window.llmMemory.fromDevices({ question: String(question).slice(0, 500) })).catch(() => null), late]);
   return meshEntries(got?.items);
@@ -2382,17 +2387,35 @@ async function runInference() {
   const bubble = msgEl.querySelector('.msg-bubble');
   const thinking = document.createElement('span');
   thinking.className = 'msg-thinking';
-  // Which model answers and where, next to Thinking: "Thinking... · Qwen3.5
-  // 9B on Studio". The reasoning box says it too while it fills.
+  // Which model answers and where, next to Thinking: "Thinking about
+  // “...” · Qwen3.5 9B on Studio". The reasoning box says it too while it
+  // fills. modelWord: the model alone, for "Loading Qwen3.5 9B".
   let label = '';
+  let modelWord = '';
   let summary = null;
-  // While it searches, its step shows in place of Thinking (web.js), and
-  // while it waits for another answer to finish, that (route.js waitText).
+  // What it does now, in place of Thinking (status.js): a wait on a device
+  // (route.js waitText), the web search's step (web.js), or its own step,
+  // set below where each one happens. Voice mode, over the chat, says it too.
   let stepWords = '';
   let waitWords = '';
-  const showThinking = () => {
-    thinking.textContent = waitWords || stepWords || ('Thinking…' + (label ? ' · ' + label : ''));
+  let doing = null;
+  const tap     = voiceTap;
+  const thinkingWords = () => {
+    const own = stepLine(doing);
+    return waitWords || stepWords || (label && (!doing || doing.kind === 'think') ? own + ' · ' + label : own);
   };
+  const showThinking = () => {
+    thinking.textContent = thinkingWords();
+    // Voice mode says the step alone, as the phone does, without the model.
+    tap?.step?.(waitWords || stepWords || stepLine(doing));
+  };
+  const setDoing = (next) => {
+    doing = next;
+    showThinking();
+  };
+  // The reasoning box's line while it fills: what it thinks about.
+  const reasonWords = () => thinkingLine(doing?.topic) + (label ? ' · ' + label : '');
+  const nameOf = (r, raw) => routeModelName(r, raw, { picked: pickedName(), entries: modelMenu.entries });
   // No words for a while: a quiet note under Thinking, gone once words come.
   // Voice mode, over the chat, shows it too.
   let slowTimer = 0;
@@ -2430,9 +2453,10 @@ async function runInference() {
   const setLabel = (text) => {
     label = text || '';
     showThinking();
-    if (summary && msgEl.querySelector('.msg-reasoning.live')) summary.textContent = 'Thinking' + (label ? ' · ' + label : '');
+    if (summary && msgEl.querySelector('.msg-reasoning.live')) summary.textContent = reasonWords();
   };
   // What PeerSky said last, until it says for this question.
+  modelWord = nameOf(cleanRoute(modelInfo?.route), modelInfo?.route);
   setLabel(runLabel(cleanRoute(modelInfo?.route), modelInfo?.route));
   bubble.appendChild(thinking);
   setInferBadge(sessionId, true);
@@ -2456,8 +2480,7 @@ async function runInference() {
   let keptQuestions = false;
   let checkedAt = 0;
   let savedAt   = Date.now();
-  // Voice mode listening to this answer, and how much of it it has.
-  const tap     = voiceTap;
+  // How much of this answer voice mode listening to it has.
   let tapped    = 0;
   // The search's steps, and the sources the answer cites.
   let searching = null;
@@ -2467,6 +2490,12 @@ async function runInference() {
   // A map for a question about a place, asked for once web search is on.
   let mapAsked  = false;
   const question = lastQuestion(msgEl, chat);
+  // The files that go with the question: what the model reads first.
+  let answered = -1;
+  chat.forEach((m, i) => { if (m.dataset.role === 'assistant' && bubbleText(m.querySelector('.msg-bubble'))) answered = i; });
+  const sent = chat.slice(answered + 1).filter(m => m.dataset.role === 'user').flatMap(m => m._files || []);
+  const own = stepFor(question, sent);
+  setDoing(own);
   const askMap = () => {
     if (mapAsked || typeof window._llmBridge?.webMap !== 'function') return;
     mapAsked = true;
@@ -2494,7 +2523,7 @@ async function runInference() {
     const shown = [chunkReasoning, thought].filter(Boolean).join('\n');
     if (shown) {
       if (!reasoning) {
-        reasoning = addReasoning(msgEl, label);
+        reasoning = addReasoning(msgEl, reasonWords());
         summary = msgEl.querySelector('.msg-reasoning summary');
       }
       if (reasoning.data !== shown) reasoning.data = shown;
@@ -2543,10 +2572,15 @@ async function runInference() {
     // answer's route names the one it took.
     if (!made && !route) {
       setLabel(runLabel(cleanRoute(info?.route), info?.route));
+      modelWord = nameOf(cleanRoute(info?.route), info?.route);
       showDevices(devicesText(cleanRoute(info?.route)));
     }
+    // A question about the past is answered from memory: that is its step
+    // while memory is read, and until the words come when memory had it.
+    const remember = { kind: 'remember', topic: own.topic, about: memoryAbout(question) };
+    if (!made && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question))) setDoing(remember);
     // A reply to AI Chat's own question goes with the ask it answers.
-    const memory  = made ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'));
+    const memory  = made ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
     const memCtx  = memory.text;
     setMemoryNote(msgEl, memory.devices);
     // A question about privacy or security is answered from PeerSky's own
@@ -2560,6 +2594,7 @@ async function runInference() {
     // web" led a small model to say it could not know, and no PeerSky docs
     // on the app it names.
     const fromMemory = !!memCtx && (asksRecent(question) || pointsBack(question));
+    if (!made) setDoing(fromMemory ? remember : own);
     // Nor one about privacy, answered from PeerSky's facts: with the globe
     // on, pages about other apps' security led a small model to say there
     // was no browser called PeerSky.
@@ -2568,6 +2603,8 @@ async function runInference() {
     // Without the memory, for a question whose files need its room.
     const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null });
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
+    // A model that reads no pictures gets none: it reads the rest.
+    if (request?.noVision?.size && !fromMemory) setDoing(stepFor(question, sent.filter(f => f.kind !== 'image')));
     if (request?.empty) throw new Error(NOTHING_FIT);
     if (request && !controller.signal.aborted) {
       const args = { messages: request.messages };
@@ -2606,7 +2643,10 @@ async function runInference() {
           askMap();
         }
         searching = searchStep(searching, chunk.search);
-        stepWords = stepText(searching);
+        // Deciding whether to search shows nothing when the person did not
+        // ask for the web (the globe off, or files): only a search that
+        // begins, as on the phone.
+        stepWords = (auto || fileSearch) && searching.phase === 'queries' ? '' : stepText(searching);
         showThinking();
         // A search step is news: the wait counts from here.
         hideSlow();
@@ -2625,7 +2665,7 @@ async function runInference() {
       // It waits for another answer to finish, or for a busy device:
       // { reason, ahead }, then false once it no longer waits.
       if ('waiting' in chunk) {
-        waitWords = chunk.waiting ? waitText(chunk.waiting) : '';
+        waitWords = chunk.waiting ? waitText(chunk.waiting, { model: modelWord }) : '';
         showThinking();
         // Short of memory, busy or loading: the memory the plan counts on
         // those devices is not in use yet, so the line under the answer
@@ -2642,6 +2682,7 @@ async function runInference() {
       if (chunk.planned && typeof chunk.planned === 'object') {
         if (!route) {
           const planned = cleanRoute(chunk.planned);
+          modelWord = nameOf(planned, chunk.planned);
           setLabel(runLabel(planned, chunk.planned));
           showDevices(devicesText(planned));
         }
@@ -2655,6 +2696,7 @@ async function runInference() {
         const named = routeModelName(route, chunk.route, { picked: pickedName(), entries: modelMenu.entries });
         if (named) route.model = named;
         setMessageRoute(msgEl, route);
+        if (named) modelWord = named;
         modelInfo = { ...(modelInfo || {}), route: chunk.route };
         waitWords = '';
         setLabel(runLabel(route, chunk.route));
@@ -2832,12 +2874,12 @@ function reasoningOf(chunk) {
 
 // The reasoning, folded away above the answer. It is shown only: Copy, the
 // saved chat and the next request all take the answer alone. While it fills,
-// its summary says which model is thinking.
-function addReasoning(msgEl, label = '') {
+// its summary says what it thinks about and which model is thinking.
+function addReasoning(msgEl, label = 'Thinking') {
   const details = document.createElement('details');
   details.className = 'msg-reasoning live';
   const summary = document.createElement('summary');
-  summary.textContent = 'Thinking' + (label ? ' · ' + label : '');
+  summary.textContent = label;
   const body = document.createElement('div');
   body.className = 'msg-reasoning-text';
   const text = document.createTextNode('');

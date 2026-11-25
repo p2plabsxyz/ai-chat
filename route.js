@@ -114,28 +114,34 @@ export function labelFor (route, raw = null, { picked = '', entries = [], builti
   return name ? `${name} ${where}` : where.charAt(0).toUpperCase() + where.slice(1)
 }
 
-// Why devices of the person's hold an answer, as they say it (the AI mesh's
-// busy why), in the words of peer-llm's chat.
-const WHY_ONE = { memory: 'is short of memory', slots: 'is busy with other requests', loading: 'is loading the model' }
-const WHY_MANY = { memory: 'are short of memory', slots: 'are busy with other requests', loading: 'are loading the model' }
+// Why the person's devices hold an answer, as they say it (the AI mesh's
+// busy why).
+const DEVICE_WHY = new Set(['memory', 'slots', 'loading'])
 
 /**
  * The Thinking line while an answer waits its turn, or '' once it does not:
- * { reason: 'memory' | 'busy', ahead, why, devices } as PeerSky passes it on.
- * devices are the person's devices it waits on, by name, each with why when
- * it says: "Studio is short of memory, waiting...". A stranger's device on
- * the public mesh is never named and says no why: the words stay general.
+ * { reason: 'memory' | 'busy', ahead, why, devices } as PeerSky passes it on,
+ * worded as the other steps AI Chat shows are (status.js), and as PeerSky on
+ * the phone says it. devices are the person's devices it waits on, by name,
+ * each with why when it says: "Waiting for Studio to free up memory". A
+ * stranger's device on the public mesh is never named and says no why: the
+ * words stay general. The model loading on this computer itself comes with
+ * no devices at all: "Loading Qwen3.5 9B". model: the model's name, when
+ * known.
  */
-export function waitText (waiting) {
+export function waitText (waiting, { model = '' } = {}) {
   if (!waiting || typeof waiting !== 'object') return ''
   const names = (Array.isArray(waiting.devices) ? waiting.devices : [])
     .map((d) => String(d?.name || '').replace(/\s+/g, ' ').trim().slice(0, 30)).filter(Boolean)
   const who = names.length <= 2 ? names.join(' and ') : `${names[0]} and ${names.length - 1} more`
-  const one = names.length === 1
-  if (who && Object.hasOwn(WHY_ONE, waiting.why)) return `${who} ${(one ? WHY_ONE : WHY_MANY)[waiting.why]}, waiting\u2026`
-  if (waiting.reason === 'busy') return who ? `${who} ${one ? 'is' : 'are'} busy, waiting\u2026` : 'Waiting: your devices are busy\u2026'
+  const name = String(model || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+  if (!names.length && !Array.isArray(waiting.devices) && waiting.why === 'loading') return name ? `Loading ${name}` : 'Loading the model'
+  if (who && waiting.why === 'memory') return `Waiting for ${who} to free up memory`
+  if (who && waiting.why === 'loading') return name ? `Loading ${name} on ${who}` : `Loading the model on ${who}`
+  if (who && waiting.why === 'slots') return `Waiting for ${who} to finish other requests`
+  if (waiting.reason === 'busy') return who ? `Waiting for ${who} to be free` : 'Waiting for one of your devices to be free'
   const ahead = Number.isInteger(waiting.ahead) && waiting.ahead > 0 ? ` (${waiting.ahead} ahead)` : ''
-  return `Waiting for another answer${who ? ` on ${who}` : ''} to finish\u2026${ahead}`
+  return `Waiting for another answer${who ? ` on ${who}` : ''} to finish${ahead}`
 }
 
 /**
@@ -144,5 +150,5 @@ export function waitText (waiting) {
  * The memory the plan counts on them is not in use then.
  */
 export function waitsOnDevices (waiting) {
-  return !!waiting && typeof waiting === 'object' && Object.hasOwn(WHY_ONE, waiting.why) && Array.isArray(waiting.devices) && waiting.devices.length > 0
+  return !!waiting && typeof waiting === 'object' && DEVICE_WHY.has(waiting.why) && Array.isArray(waiting.devices) && waiting.devices.length > 0
 }

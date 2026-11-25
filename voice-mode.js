@@ -10,6 +10,7 @@
 
 import { liveMarkdown, renderMarkdown } from './markdown.js'
 import { Mic, Player, RATE, SentenceFeed, speechLang } from './voice.js'
+import { WRITING } from './status.js'
 
 // Voice detection gets the microphone a quarter second at a time.
 const FEED_SAMPLES = Math.round(RATE * 0.25)
@@ -588,8 +589,14 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       slow (text) {
         if (speech === mine && (state === 'thinking' || !text)) showSlow(text)
       },
+      // What the answer does meanwhile, in typed chat's words (status.js):
+      // "Searching the web for ...", under the circle while it thinks.
+      step (text) {
+        if (speech === mine && state === 'thinking' && parts.state) parts.state.textContent = text || stateText(state)
+      },
       delta (text) {
         if (speech !== mine) return
+        if (state === 'thinking' && parts.state) parts.state.textContent = WRITING
         mine.text += text
         showSaid(mine.text, true)
         for (const sentence of mine.feed.push(text)) line(mine, sentence)
