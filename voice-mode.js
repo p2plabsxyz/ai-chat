@@ -2,12 +2,14 @@
 // Chat talks back. It listens, writes down what was said, asks the model
 // the way a typed question goes (web search as set), and reads the answer
 // aloud a sentence at a time as it streams. Talking while it speaks stops
-// it and it listens. Everything runs on this computer: speech to text, voice
+// it and it listens. Saying "bye", "hang up" or "end the call" ends it
+// (call-end.js). Everything runs on this computer: speech to text, voice
 // detection and the voice are PeerSky's (src/llm/voice).
 //
 // The circle follows how loud the person is while it listens, and how loud
 // the answer is while it speaks; it breathes slowly while it thinks.
 
+import { callEnd } from './call-end.js'
 import { liveMarkdown, renderMarkdown } from './markdown.js'
 import { Mic, Player, RATE, SentenceFeed, speechLang } from './voice.js'
 import { WRITING } from './status.js'
@@ -202,6 +204,8 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   let saying = 0
   // The answer being spoken: its sentences in line, and whether it ended.
   let speech = null
+  // Talk stopped the answer being said, and no question went since.
+  let cut = false
   let level = 0
   let frame = 0
   let onKey = null
@@ -453,8 +457,10 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       if (talking >= INTERRUPT_FEEDS) {
         // Talking over the answer stops it. Talking before any of it was
         // said holds it back: what the person says may join the question.
-        if (state === 'speaking') interrupt({ listen: true })
-        else if (speech && !speech.spoken) speech.held = true
+        if (state === 'speaking') {
+          interrupt({ listen: true })
+          cut = true
+        } else if (speech && !speech.spoken) speech.held = true
       }
     } else {
       talking = 0
@@ -559,6 +565,20 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       return
     }
     heardLang = typeof result.language === 'string' ? result.language : heardLang
+    // "Bye", "end the call", "that's all": voice mode ends, with no answer
+    // that only pretends to. "Stop" stops the answer that was coming or
+    // being said, and said with none, ends it too. Not when they talk on.
+    const ending = talking ? '' : callEnd(words)
+    if (ending === 'end' || (ending === 'stop' && !speech && !cut)) {
+      close()
+      return
+    }
+    if (ending === 'stop') {
+      parts.heard.textContent = words
+      cut = false
+      interrupt({ listen: true })
+      return
+    }
     // Said before any of the answer was: the words join the question.
     if (speech && !speech.spoken && typeof add === 'function') {
       await join(words, seg)
@@ -574,6 +594,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   // person talks (held), nothing is said: their words may join the question.
   // from: where the question's first stretch starts, in samples.
   function begin (question, from) {
+    cut = false
     setState('thinking')
     const mine = { question, from, queue: [], busy: false, ended: false, feed: new SentenceFeed(), text: '', playing: null, spoken: false, held: talking >= INTERRUPT_FEEDS || saying > 0, wake: null }
     // Settles true once the answer begins to be said, false when it never
@@ -791,6 +812,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     live = null
     heardTo = 0
     saying = 0
+    cut = false
     if (frame) cancelAnimationFrame(frame)
     frame = 0
     document.removeEventListener('keydown', onKey, true)
