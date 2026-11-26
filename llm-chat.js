@@ -2577,16 +2577,21 @@ async function runInference() {
       modelWord = nameOf(cleanRoute(info?.route), info?.route);
       showDevices(devicesText(cleanRoute(info?.route)));
     }
-    // A question about the pages it links to goes without memory of
-    // earlier chats: an old answer about another page found its way into a
-    // summary.
+    // A how-to PeerSky's own help answers (ask.help) goes without memory of
+    // earlier chats, unless it asks about them: an old answer to the same
+    // question led a small model away from the help's steps. "How do I link
+    // my phone on my computer?" names a device for the steps, not to point
+    // back at what was said on it.
+    const helpOnly = ask?.help === true && !asksRecent(question) && (!pointsBack(question) || HOW_TO.test(question));
+    // Nor a question about the pages it links to: an old answer about
+    // another page found its way into a summary.
     const linkOnly = !made && hasLinks(question) && typeof window._llmBridge?.readLinks === 'function';
     // A question about the past is answered from memory: that is its step
     // while memory is read, and until the words come when memory had it.
     const remember = { kind: 'remember', topic: own.topic, about: memoryAbout(question) };
-    if (!made && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question))) setDoing(remember);
+    if (!made && !helpOnly && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question))) setDoing(remember);
     // A reply to AI Chat's own question goes with the ask it answers.
-    const memory  = made || linkOnly ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
+    const memory  = made || helpOnly || linkOnly ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
     const memCtx  = memory.text;
     setMemoryNote(msgEl, memory.devices);
     // A question about privacy or security is answered from PeerSky's own
@@ -2877,6 +2882,9 @@ async function runInference() {
     updateSendButton();
   }
 }
+
+// A question that asks how to do something.
+const HOW_TO = /^\s*(?:how (?:do|can|could|should|would|will) (?:i|we|you)|how to|where (?:do|can) (?:i|we))\b/i;
 
 // The text of a PDF a link points to, read with the reader attached PDFs
 // get (files.js), its text only.
