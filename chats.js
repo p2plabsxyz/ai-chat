@@ -12,11 +12,6 @@
  */
 export const NEW_CHAT = 'new-chat'
 
-/** Where a chat's draft is kept on this computer. */
-export function draftKey (sessionId) {
-  return `ai-chat-draft-${sessionId}`
-}
-
 const EMPTY = () => ({ files: [], draft: '', els: null, queued: [] })
 
 function isEmpty (entry) {

@@ -9,11 +9,12 @@ import { JUMP_AFTER, followAfterScroll, phaseAfter, scrollsUp, whenSent } from '
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, stageNames, waitText, waitsOnDevices } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { Mic, Player, RATE, speechLang } from './voice.js';
-import { cleanMedia, fileName, getMedia, mediaId, pictureCaption, putMedia, seconds } from './media.js';
+import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, putMedia, seconds } from './media.js';
+import { store } from './store.js';
 import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
 import { openAnswer } from './places.js';
 import { asksPrivacy, privacyFacts } from './privacy.js';
-import { NEW_CHAT, Shelf, draftKey } from './chats.js';
+import { NEW_CHAT, Shelf } from './chats.js';
 import { appsAsked, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
 import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
@@ -36,12 +37,6 @@ const APP_ID  = 'ai-chat';
 const MEMORY_LOOKBACK = 200;
 // And how many of an app's own newest, for a question that names the app.
 const APP_LOOKBACK = 40;
-const LS_SID  = 'ai-chat-sid';
-const LS_MSGS = 'ai-chat-msgs-v1';
-const LS_PINS   = 'ai-chat-pinned';
-// The draft before drafts were kept per chat (chats.js draftKey).
-const LS_DRAFT  = 'ai-chat-draft';
-const LS_TITLES = 'ai-chat-titles';
 // An incognito chat's id starts with this: nothing keyed by it is saved.
 const INCOGNITO = 'incognito-';
 // AI Chat's own answers when it is asked for a picture or audio it cannot
@@ -124,10 +119,11 @@ const modelMenu = createModelMenu({
 });
 
 function genSessionId() { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
-function getPinned()    { try { return new Set(JSON.parse(localStorage.getItem(LS_PINS) || '[]')); } catch { return new Set(); } }
-function savePinned(s)  { try { localStorage.setItem(LS_PINS, JSON.stringify([...s])); } catch {} }
-function getTitles()       { try { return JSON.parse(localStorage.getItem(LS_TITLES) || '{}'); } catch { return {}; } }
-function saveTitle(sid, t) { try { const m = getTitles(); m[sid] = t; localStorage.setItem(LS_TITLES, JSON.stringify(m)); } catch {} }
+// Chats, drafts, names and pins are kept by PeerSky (store.js).
+function getPinned()       { return store.pinned(); }
+function savePinned(s)     { store.setPinned(s); }
+function getTitles()       { return store.titles(); }
+function saveTitle(sid, t) { store.setTitle(sid, t); }
 function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
 
 (async function init() {
@@ -136,13 +132,17 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
   try { memoryEnabled = window.llmMemory ? await window.llmMemory.isEnabled() : false; }
   catch { memoryEnabled = false; }
 
-  const savedSid = localStorage.getItem(LS_SID);
+  // What PeerSky keeps of AI Chat, and the pictures and audio this page kept
+  // itself before it did (media.js), moved there before any chat shows them.
+  await store.open();
+  await moveOldMedia().catch(() => 0);
+  const savedSid = store.current;
 
-  const lsSaved = loadMsgsFromLS(savedSid);
-  if (lsSaved.length && savedSid) {
+  const saved = savedSid ? await store.chat(savedSid) : [];
+  if (saved.length && savedSid) {
     currentSessionId = savedSid;
     showWelcome(false);
-    for (const m of lsSaved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
+    for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
     highlightActiveSession(savedSid);
     toBottom();
   } else if (savedSid && memoryEnabled && window.llmMemory) {
@@ -154,20 +154,12 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
         for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); }
         highlightActiveSession(savedSid);
         toBottom();
-        saveMsgsToLS();
+        saveMessages();
       }
     } catch { /* fall through */ }
   }
 
   if (!currentSessionId) startNewSession();
-  // This chat's draft; one kept before drafts were per chat goes to it.
-  try {
-    const old = localStorage.getItem(LS_DRAFT);
-    if (old !== null) {
-      if (!localStorage.getItem(draftKey(currentSessionId))) saveDraft(currentSessionId, old);
-      localStorage.removeItem(LS_DRAFT);
-    }
-  } catch {}
   showDraft(loadDraft(currentSessionId));
   updateSendButton();
 
@@ -175,14 +167,13 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
   await modelInfoReady;
 })();
 
-function saveMsgsToLS() {
+// The chat shown, as it is now, kept by PeerSky (store.js).
+function saveMessages() {
   // An incognito chat is kept nowhere.
-  if (isIncognito(currentSessionId)) return;
-  try {
-    const msgs = [...messagesEl.querySelectorAll('.message')].map(messageRecord);
-    if (currentSessionId) localStorage.setItem(`${LS_MSGS}-${currentSessionId}`, JSON.stringify(msgs));
-    localStorage.setItem(LS_SID, currentSessionId);
-  } catch {}
+  if (!currentSessionId || isIncognito(currentSessionId)) return;
+  const msgs = [...messagesEl.querySelectorAll('.message')].map(messageRecord);
+  store.saveChat(currentSessionId, msgs);
+  store.setCurrent(currentSessionId);
 }
 
 // What a message says, as written: an answer shows rendered, so its text
@@ -314,8 +305,8 @@ function setWebNote(msgEl, reason) {
   note.textContent = text;
 }
 
-// A message as localStorage keeps it: an answer keeps where it ran, a
-// question the names of its files (their contents stay in this tab only).
+// A message as a chat keeps it: an answer keeps where it ran, a question the
+// names of its files (their contents stay in this tab only).
 function messageRecord(m) {
   const bubble = m.querySelector('.msg-bubble');
   const rec = { role: m.dataset.role, content: bubbleText(bubble) };
@@ -346,16 +337,6 @@ function messageRecord(m) {
 function filesOf(meta) {
   const names = Array.isArray(meta?.files) ? meta.files : [];
   return names.filter(n => typeof n === 'string').slice(0, 50).map(name => ({ name, kind: 'file' }));
-}
-
-function loadMsgsFromLS(sid) {
-  try {
-    const data = localStorage.getItem(`${LS_MSGS}-${sid}`);
-    if (data) return JSON.parse(data);
-    const lastSid = localStorage.getItem(LS_SID);
-    if (sid === lastSid) return JSON.parse(localStorage.getItem(LS_MSGS) || '[]');
-    return [];
-  } catch { return []; }
 }
 
 // The model picked in the menu, as PeerSky's own pages ask with it. Another
@@ -412,19 +393,16 @@ function setWeb(on) {
   updateWelcome();
 }
 
-// A chat's draft, kept on this computer; an incognito chat's only while
-// the page is open (on the shelf).
+// A chat's draft, kept on this computer (store.js); an incognito chat's
+// only while the page is open (on the shelf).
 function loadDraft(sid) {
   if (!sid || isIncognito(sid)) return '';
-  try { return localStorage.getItem(draftKey(sid)) || ''; } catch { return ''; }
+  return store.draft(sid);
 }
 
 function saveDraft(sid, text) {
   if (!sid || isIncognito(sid)) return;
-  try {
-    if (text) localStorage.setItem(draftKey(sid), text);
-    else localStorage.removeItem(draftKey(sid));
-  } catch {}
+  store.setDraft(sid, text);
 }
 
 function showDraft(text) {
@@ -557,9 +535,7 @@ function startNewSession({ incognito: on = false } = {}) {
   else if (empty && left) saveDraft(left, '');
   setIncognito(on);
   currentSessionId = (on ? INCOGNITO : '') + genSessionId();
-  if (!on) {
-    try { localStorage.setItem(LS_SID, currentSessionId); localStorage.removeItem(LS_MSGS); } catch {}
-  }
+  if (!on) store.setCurrent(currentSessionId);
   messagesEl.innerHTML = '';
   pending = carry ? moveFiles(carry.files, currentSessionId) : [];
   drawChips();
@@ -710,27 +686,31 @@ function highlightActiveSession(sid) {
 
 // A chat from the sidebar: as it was left when it is on the shelf (its
 // answer still on its way, or messages waiting), else from this computer's
-// copy, else from memory. Its files and draft come back with it.
+// copy, else from memory. Its files and draft come back with it. Only the
+// last one clicked opens.
+let sessionAsked = 0;
 async function loadSession(sessionId) {
   if (sessionId === currentSessionId) return;
+  const asked = ++sessionAsked;
   let draw = null;
   let fromMemory = false;
   const kept = shelf.peek(sessionId)?.els;
   if (kept) {
     draw = () => messagesEl.replaceChildren(...kept);
   } else {
-    const lsSaved = loadMsgsFromLS(sessionId);
-    if (lsSaved.length) {
+    const saved = await store.chat(sessionId);
+    if (asked !== sessionAsked || sessionId === currentSessionId) return;
+    if (saved.length) {
       draw = () => {
         messagesEl.innerHTML = '';
-        for (const m of lsSaved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
+        for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
       };
     } else {
       if (!window.llmMemory) return;
       let entries;
       try { entries = await window.llmMemory.list({ sessionId }); }
       catch { return; }
-      if (!entries?.length || sessionId === currentSessionId) return;
+      if (!entries?.length || asked !== sessionAsked || sessionId === currentSessionId) return;
       fromMemory = true;
       draw = () => {
         messagesEl.innerHTML = '';
@@ -748,13 +728,13 @@ async function loadSession(sessionId) {
     leaveChat();
   }
   currentSessionId = sessionId;
-  try { localStorage.setItem(LS_SID, sessionId); } catch {}
+  store.setCurrent(sessionId);
   showWelcome(false);
   draw();
   enterChat(sessionId);
   highlightActiveSession(sessionId);
   toBottom();
-  if (fromMemory) saveMsgsToLS();
+  if (fromMemory) saveMessages();
 }
 
 function openCtxMenu(e, sessionId, isPinned) {
@@ -820,17 +800,17 @@ document.getElementById('delete-cancel').addEventListener('click', () => {
   ctxTargetSession = null;
 });
 
+// A chat deleted goes from memory and from what PeerSky keeps of it: its
+// messages, draft, name, pin, pictures and audio.
 document.getElementById('delete-confirm').addEventListener('click', async () => {
   deleteModal.classList.remove('open');
-  if (!ctxTargetSession || !window.llmMemory) return;
-  try { await window.llmMemory.clear({ sessionId: ctxTargetSession }); } catch {}
-  shelf.drop(ctxTargetSession);
-  saveDraft(ctxTargetSession, '');
-  if (ctxTargetSession === currentSessionId) {
-    try { localStorage.removeItem(LS_MSGS); } catch {}
-    startNewSession();
-  }
+  const sid = ctxTargetSession;
   ctxTargetSession = null;
+  if (!sid) return;
+  try { await window.llmMemory?.clear({ sessionId: sid }); } catch {}
+  await store.deleteChat(sid);
+  shelf.drop(sid);
+  if (sid === currentSessionId) startNewSession();
   loadSidebar();
 });
 
@@ -1016,7 +996,7 @@ function addToQuestion(question) {
   } else {
     // Its answer was written but not yet said: it goes, and a new one comes.
     for (const m of els.slice(at + 1)) m.remove();
-    saveMsgsToLS();
+    saveMessages();
     runInference();
   }
   return true;
@@ -1053,23 +1033,25 @@ incognitoBtn.addEventListener('click', () => {
   promptBox.focus();
 });
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !incognito) {
-    if (!localStorage.getItem(LS_SID) && messagesEl.querySelectorAll('.message').length) {
-      startNewSession();
-      loadSidebar();
-    }
+// Back to the page after Clear memory or Reset P2P Data: the chat shown is
+// gone, so a new one starts.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || incognito) return;
+  await store.open();
+  if (!incognito && !store.current && messagesEl.querySelectorAll('.message').length) {
+    startNewSession();
+    loadSidebar();
   }
 });
 
 window.addEventListener('focus', () => { modelInfoReady = refreshModelInfo(); });
 // Leaving or reloading the page stops its answer in PeerSky too.
 // Closing or refreshing the page while an answer comes: what is written so
-// far is kept first (localStorage is written at once), then it is stopped.
+// far is sent to be kept first, then it is stopped.
 window.addEventListener('pagehide', () => {
   if (!run) return;
   try {
-    if (run.sessionId === currentSessionId) saveMsgsToLS();
+    if (run.sessionId === currentSessionId) saveMessages();
     else saveAnswerTo(run.sessionId, run.msgEl);
   } catch {}
   run.controller.abort();
@@ -1495,7 +1477,7 @@ async function send(given, { voice = false } = {}) {
       markQueued(msgEl, true);
       queued.push(msgEl);
     }
-    saveMsgsToLS();
+    saveMessages();
     if (action === 'restart') {
       // The model had not begun its answer: it starts over with this too.
       run.reason = 'restart';
@@ -1646,7 +1628,7 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   }
   messagesEl.appendChild(div);
   followDown();
-  if (save) saveMsgsToLS();
+  if (save) saveMessages();
   return div;
 }
 
@@ -1982,19 +1964,23 @@ function setFilesNote(m, text) {
 // waited for the next answer included.
 function saveAnswerTo(sessionId, msgEl, keptQuestions = false) {
   if (isIncognito(sessionId)) return;
-  try {
-    const kept = shelf.peek(sessionId)?.els;
-    let records;
-    if (kept) {
-      records = kept.filter(m => m.dataset.role === 'user' || m._stopped || bubbleText(m.querySelector('.msg-bubble'))).map(messageRecord);
-    } else {
-      records = JSON.parse(localStorage.getItem(`${LS_MSGS}-${sessionId}`) || '[]');
-      // Its questions went to memory with it; the earlier ones never will.
-      if (keptQuestions) for (const r of records) delete r.unkept;
-      if (bubbleText(msgEl.querySelector('.msg-bubble'))) records.push(messageRecord(msgEl));
-    }
-    localStorage.setItem(`${LS_MSGS}-${sessionId}`, JSON.stringify(records));
-  } catch {}
+  const kept = shelf.peek(sessionId)?.els;
+  if (kept) {
+    store.saveChat(sessionId, kept.filter(m => m.dataset.role === 'user' || m._stopped || bubbleText(m.querySelector('.msg-bubble'))).map(messageRecord));
+    return;
+  }
+  // The answer as it is now; the chat's messages may still have to be read.
+  const answer = bubbleText(msgEl.querySelector('.msg-bubble')) ? messageRecord(msgEl) : null;
+  const finish = (saved) => {
+    const records = saved.map(r => ({ ...r }));
+    // Its questions went to memory with it; the earlier ones never will.
+    if (keptQuestions) for (const r of records) delete r.unkept;
+    if (answer) records.push(answer);
+    store.saveChat(sessionId, records);
+  };
+  const cached = store.cached(sessionId);
+  if (cached) finish(cached);
+  else store.chat(sessionId).then(finish, () => {});
 }
 
 // --- Pictures and audio made here, kept in media.js on this computer ---
@@ -2350,7 +2336,7 @@ async function runInference() {
   queued = [];
   updateSendButton();
   // A Retry or an edit took the later messages away: keep that.
-  saveMsgsToLS();
+  saveMessages();
 
   const builtin = modelMenu.builtin;
   const model   = modelMenu.value;
@@ -2504,7 +2490,7 @@ async function runInference() {
       if (!map || (controller.signal.aborted && me.reason === 'restart') || !showMap(msgEl, map)) return;
       await keepMap(msgEl, map, sessionId);
       // The answer was saved before its map came: saved again with it.
-      if (run !== me && sessionId === currentSessionId && msgEl.isConnected) saveMsgsToLS();
+      if (run !== me && sessionId === currentSessionId && msgEl.isConnected) saveMessages();
     }).catch(() => {});
   };
   const endLive = () => {
@@ -2538,7 +2524,7 @@ async function runInference() {
     // was written (messageRecord marks it stopped).
     if (live && sessionId === currentSessionId && Date.now() - savedAt > 3000) {
       savedAt = Date.now();
-      saveMsgsToLS();
+      saveMessages();
     }
   };
   const schedule = () => { if (!frame) frame = requestAnimationFrame(() => draw(true)); };
@@ -2860,7 +2846,7 @@ async function runInference() {
         shelf.keep(sessionId, { els, queued: els.slice(last + 1).filter(m => m.dataset.role === 'user') });
       }
     } else {
-      if (sessionId === currentSessionId) saveMsgsToLS();
+      if (sessionId === currentSessionId) saveMessages();
       else saveAnswerTo(sessionId, msgEl, keptQuestions);
       // The messages sent while it was written get the next answer,
       // together: now, or in a chat left meanwhile when the person comes

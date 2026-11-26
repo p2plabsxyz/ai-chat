@@ -1,8 +1,15 @@
-// Pictures and audio AI Chat made, kept with the chat on this computer only:
-// in the page's own database (IndexedDB), never in LLM memory or anywhere
-// that leaves it. A chat keeps a short record of each ({ id, kind, ... });
-// the bytes stay here. The newest MAX_ITEMS, and at most MAX_BYTES of them,
-// are kept; older ones go first. An incognito chat keeps none.
+// Pictures and audio AI Chat made, and the maps it showed, kept with the chat
+// on this computer only: by PeerSky, locked with the system's safe storage
+// with the chats (store.js), never in LLM memory or anywhere that leaves it.
+// A chat keeps a short record of each ({ id, kind, ... }); the bytes are kept
+// apart. The newest MAX_ITEMS, and at most MAX_BYTES of them, are kept; older
+// ones go first. An incognito chat keeps none.
+//
+// Before, they were in this page's own database (IndexedDB), which is plain
+// files on disk: moveOldMedia hands them to PeerSky and deletes it, so that
+// nothing of them stays in those files.
+
+import { store } from './store.js'
 
 export const DB_NAME = 'ai-chat-media'
 const STORE = 'media'
@@ -13,34 +20,7 @@ export const MAX_ITEM_BYTES = 40 * 1024 * 1024
 
 // 'map': the tiles of a map shown above an answer, as PeerSky gave them.
 const KINDS = new Set(['image', 'audio', 'map'])
-const TYPES = { image: /^image\/(png|jpeg|webp)$/, audio: /^audio\/wav$/, map: /^application\/json$/ }
-
-let opening = null
-
-function open (indexedDB = globalThis.indexedDB) {
-  if (!indexedDB) return Promise.reject(new Error('No database here'))
-  if (!opening) {
-    opening = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1)
-      req.onupgradeneeded = () => {
-        const store = req.result.createObjectStore(STORE, { keyPath: 'id' })
-        store.createIndex('at', 'at')
-      }
-      req.onsuccess = () => resolve(req.result)
-      req.onerror = () => reject(req.error)
-    })
-    opening.catch(() => { opening = null })
-  }
-  return opening
-}
-
-function done (tx) {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
-    tx.onabort = () => reject(tx.error || new Error('Stopped'))
-  })
-}
+export const TYPES = Object.freeze({ image: /^image\/(png|jpeg|webp)$/, audio: /^audio\/wav$/, map: /^application\/json$/ })
 
 function request (req) {
   return new Promise((resolve, reject) => {
@@ -71,33 +51,115 @@ export function cleanMedia (value) {
 }
 
 /** Keeps the bytes of a picture or audio file with its record. */
-export async function putMedia (record, bytes, type) {
+export async function putMedia (record, bytes, type, { keep = store } = {}) {
   const rec = cleanMedia(record)
   if (!rec || !TYPES[rec.kind].test(type) || !bytes?.byteLength || bytes.byteLength > MAX_ITEM_BYTES) return false
-  const db = await open()
-  const tx = db.transaction(STORE, 'readwrite')
-  tx.objectStore(STORE).put({ ...rec, type, at: Date.now(), size: bytes.byteLength, blob: new Blob([bytes], { type }) })
-  await done(tx)
-  prune().catch(() => {})
-  return true
+  const result = await keep.putMedia({ record: rec, type, bytes: new Uint8Array(bytes) })
+  return result?.ok === true
 }
 
 /** A picture or audio file as { blob, type, ... }, or null when it is gone. */
-export async function getMedia (id) {
+export async function getMedia (id, { keep = store } = {}) {
   if (typeof id !== 'string') return null
-  try {
-    const db = await open()
-    return (await request(db.transaction(STORE).objectStore(STORE).get(id))) || null
-  } catch {
-    return null
-  }
+  const got = await keep.getMedia(id)
+  if (!got?.record || typeof got.type !== 'string' || !got.bytes) return null
+  return { ...got.record, type: got.type, blob: new Blob([got.bytes], { type: got.type }) }
 }
 
-export async function deleteMedia (ids) {
-  const db = await open()
-  const tx = db.transaction(STORE, 'readwrite')
-  for (const id of ids) tx.objectStore(STORE).delete(id)
-  await done(tx)
+/**
+ * Pictures and audio kept in this page's own database before, handed to
+ * PeerSky with their records and times, then the database deleted, a few
+ * seconds later and without waiting for it (deleteWithoutTrace). Kept as it
+ * is while PeerSky does not take one it should (AI off, say), to try again
+ * next time. Returns how many moved.
+ */
+export async function moveOldMedia ({ indexedDB = globalThis.indexedDB, keep = store, settle = TIDY_SETTLE, wait = false } = {}) {
+  if (!indexedDB?.databases) return 0
+  let names
+  try {
+    names = (await indexedDB.databases()).map((d) => d.name)
+  } catch {
+    return 0
+  }
+  if (!names.includes(DB_NAME)) return 0
+  const db = await new Promise((resolve) => {
+    const req = indexedDB.open(DB_NAME)
+    // Not there after all: nothing to make.
+    req.onupgradeneeded = () => req.transaction.abort()
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => resolve(null)
+  })
+  if (!db) return 0
+  let moved = 0
+  let left = 0
+  try {
+    const items = db.objectStoreNames.contains(STORE) ? await request(db.transaction(STORE).objectStore(STORE).getAll()) : []
+    for (const item of items) {
+      const rec = cleanMedia(item)
+      if (!rec || !(item.blob instanceof Blob) || !TYPES[rec.kind].test(item.type)) continue
+      const bytes = new Uint8Array(await item.blob.arrayBuffer())
+      const result = await keep.putMedia({ record: rec, type: item.type, bytes, at: item.at })
+      if (result?.ok === true) moved++
+      else left++
+    }
+  } catch {
+    left++
+  } finally {
+    db.close()
+  }
+  if (!left) {
+    const tidy = deleteWithoutTrace(indexedDB, settle)
+    if (wait) await tidy
+    else tidy.catch(() => {})
+  }
+  return moved
+}
+
+// A database made only to be deleted, for deleteWithoutTrace: what is
+// written to it (more than LevelDB keeps in memory, 4 MB in Chromium, in
+// pieces well under the size IndexedDB keeps in a file of its own), and how
+// long Chromium is given after it is deleted.
+export const TIDY_NAME = 'ai-chat-tidy'
+const TIDY_BYTES = 8 * 1024 * 1024
+const TIDY_PIECE = 48 * 1024
+const TIDY_SETTLE = 2000
+
+function deleteDatabase (indexedDB, name) {
+  return new Promise((resolve) => {
+    const req = indexedDB.deleteDatabase(name)
+    req.onsuccess = req.onerror = req.onblocked = () => resolve()
+  })
+}
+
+// IndexedDB keeps its records in LevelDB, which keeps a deleted record in its
+// files until it writes them again, and Chromium does that only when it
+// picks. Deleting a database is one time it does, for the files that hold
+// that database, but only for what is already in a file. So first more
+// than LevelDB keeps in memory is written to a database made for it, which
+// has LevelDB write all it holds in memory to a file, the old records with
+// it, and then the old database is deleted, which writes that file again
+// without them. A page closed in between does it all again the next time.
+async function deleteWithoutTrace (indexedDB, settle) {
+  const tidy = await new Promise((resolve) => {
+    const req = indexedDB.open(TIDY_NAME, 1)
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE)
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => resolve(null)
+  })
+  if (tidy) {
+    const piece = 'x'.repeat(TIDY_PIECE)
+    try {
+      for (let at = 0; at * TIDY_PIECE < TIDY_BYTES; at += 16) {
+        const tx = tidy.transaction(STORE, 'readwrite')
+        for (let i = at; i < at + 16; i++) tx.objectStore(STORE).put(piece, i)
+        await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error) })
+      }
+    } catch {}
+    tidy.close()
+    await deleteDatabase(indexedDB, TIDY_NAME)
+  }
+  if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle))
+  await deleteDatabase(indexedDB, DB_NAME)
 }
 
 /**
@@ -113,23 +175,6 @@ export function overLimit (items, { maxItems = MAX_ITEMS, maxBytes = MAX_BYTES }
     if (i >= maxItems || bytes > maxBytes) drop.push(item.id)
   })
   return drop
-}
-
-async function prune () {
-  const db = await open()
-  const items = []
-  await new Promise((resolve, reject) => {
-    const req = db.transaction(STORE).objectStore(STORE).openCursor()
-    req.onsuccess = () => {
-      const cursor = req.result
-      if (!cursor) return resolve()
-      items.push({ id: cursor.value.id, at: cursor.value.at, size: cursor.value.size })
-      cursor.continue()
-    }
-    req.onerror = () => reject(req.error)
-  })
-  const drop = overLimit(items)
-  if (drop.length) await deleteMedia(drop)
 }
 
 // "1.6 s", "12 s", "1 min 5 s"
