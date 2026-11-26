@@ -44,6 +44,7 @@ export function privacyFacts ({ builtin = true, publicMesh = false } = {}) {
     "- Chats, AI memory, notes and models stay on the person's own devices. Notes go only to people they share them with.",
     runs,
     '- With web search on, only a question that needs the web goes to DuckDuckGo, with a few search words, and the pages it finds are opened like a visit. A place name goes to OpenStreetMap for a map. A VPN hides their IP address from them.',
+    '- A link in a question is opened from this computer like a visit, without cookies, and the answer comes from that page. Nothing goes to DuckDuckGo for it.',
     // Told not to talk about consent, Qwen3.5 0.8B said it works "without
     // consent": it is told what to say instead.
     '- Say plainly that nothing is collected, so nothing can be shared.'

@@ -4,6 +4,7 @@
 // as it is (test/llm/ai-chat-web.test.js).
 
 import { statusWords } from './status.js'
+import { linkLabel, whyText } from './read.js'
 
 // Whether web search is on, per computer: on unless turned off.
 export const WEB_KEY = 'peersky:ai-chat:web'
@@ -156,6 +157,16 @@ export function webNote (reason) {
     const what = words.length ? `: ${words.map((q) => `“${q}”`).join(', ')}` : ''
     return `Searched the web for words from your files${what}. The files themselves stayed on this computer.`
   }
+  if (typeof reason === 'string' && reason.startsWith(LINKS_NOTE)) {
+    let list = []
+    try {
+      list = JSON.parse(reason.slice(LINKS_NOTE.length))
+    } catch {}
+    const lines = (Array.isArray(list) ? list : []).slice(0, 3)
+      .filter((u) => typeof u?.u === 'string')
+      .map((u) => `Could not read ${linkLabel(u.u)}: ${whyText(String(u.w || ''), Number.isInteger(u.s) ? u.s : 0)}.`)
+    return lines.join(' ')
+  }
   if (reason === 'blocked' || reason === 'offline') return 'Could not search the web, so this answer is from the model alone.'
   if (reason === 'no-results') return 'The web search found nothing, so this answer is from the model alone.'
   return ''
@@ -169,6 +180,16 @@ const FILES_NOTE = 'files:'
 const searchWords = (list) => (Array.isArray(list) ? list : []).map((q) => plain(String(q ?? '').replace(/\p{Cf}/gu, ''), 120)).filter(Boolean).slice(0, 3)
 export function filesNote (queries) {
   return FILES_NOTE + JSON.stringify(searchWords(queries))
+}
+
+// The links of a question that could not be read, kept in the reason, which
+// is saved with the answer.
+const LINKS_NOTE = 'links:'
+export function linksNote (unread) {
+  const list = (Array.isArray(unread) ? unread : []).slice(0, 3)
+    .filter((u) => typeof u?.url === 'string')
+    .map((u) => ({ u: u.url.slice(0, 2048), w: String(u.why || '').slice(0, 20), ...(Number.isInteger(u.status) ? { s: u.status } : {}) }))
+  return list.length ? LINKS_NOTE + JSON.stringify(list) : null
 }
 
 // The reason a search's end gives for a note: only when it searched and

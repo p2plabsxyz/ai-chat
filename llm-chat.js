@@ -17,9 +17,10 @@ import { NEW_CHAT, Shelf, draftKey } from './chats.js';
 import { appsAsked, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
 import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
+import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
-  FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
+  FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
   stepText, webNote, webOn, webTitle, withSources
 } from './web.js';
 
@@ -2544,7 +2545,8 @@ async function runInference() {
   // Stop ends the stream in PeerSky at once, not at the next token.
   const stop = () => stream?.close();
   controller.signal.addEventListener('abort', stop, { once: true });
-  if (search) askMap();
+  // A link's page is the question's subject, not a place to map.
+  if (search && !hasLinks(question)) askMap();
   try {
     // Voice mode asked to open one of PeerSky's apps or pages: AI Chat
     // answers itself, with the steps and a link (places.js).
@@ -2575,12 +2577,16 @@ async function runInference() {
       modelWord = nameOf(cleanRoute(info?.route), info?.route);
       showDevices(devicesText(cleanRoute(info?.route)));
     }
+    // A question about the pages it links to goes without memory of
+    // earlier chats: an old answer about another page found its way into a
+    // summary.
+    const linkOnly = !made && hasLinks(question) && typeof window._llmBridge?.readLinks === 'function';
     // A question about the past is answered from memory: that is its step
     // while memory is read, and until the words come when memory had it.
     const remember = { kind: 'remember', topic: own.topic, about: memoryAbout(question) };
-    if (!made && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question))) setDoing(remember);
+    if (!made && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question))) setDoing(remember);
     // A reply to AI Chat's own question goes with the ask it answers.
-    const memory  = made ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
+    const memory  = made || linkOnly ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
     const memCtx  = memory.text;
     setMemoryNote(msgEl, memory.devices);
     // A question about privacy or security is answered from PeerSky's own
@@ -2599,9 +2605,41 @@ async function runInference() {
     // on, pages about other apps' security led a small model to say there
     // was no browser called PeerSky.
     const webAsk = (search || auto || fileSearch) && !fromMemory && !facts;
+    // Links in the question: the page at each one is read on this computer,
+    // and the answer is from them, with the pages as its sources, in place
+    // of a search for its words (read.js). With the globe off, a link needs
+    // the web as news or weather does: it is read, and the globe goes on.
+    let linked = null;
+    if (!made && hasLinks(question) && typeof window._llmBridge?.readLinks === 'function') {
+      if (!(search || auto || fileSearch)) {
+        assistantContent = NEEDS_WEB;
+        made = true;
+        started = true;
+      } else {
+        stepWords = readingText(linksOf(question));
+        showThinking();
+        const read = await untilStop(readQuestionLinks(question, { readLinks: window._llmBridge.readLinks, readPdf: pdfText }), controller.signal);
+        stepWords = '';
+        showThinking();
+        if (!read.pages.length) {
+          // Nothing to go on: AI Chat says why, and no model guesses.
+          assistantContent = unreadAnswer(read.unread);
+          made = true;
+          started = true;
+        } else {
+          linked = read;
+          if (auto && !web) {
+            turnedOn = true;
+            setWeb(true);
+          }
+          setWebNote(msgEl, read.unread.length ? linksNote(read.unread) : turnedOn ? 'auto' : null);
+          showSources(bubble, read.pages.map((p, i) => ({ n: i + 1, title: p.title || linkLabel(p.url), url: p.url })));
+        }
+      }
+    }
     const systemWith = (memory) => SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memory + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : '');
     // Without the memory, for a question whose files need its room.
-    const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null });
+    const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, linked ? true : webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null });
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     // A model that reads no pictures gets none: it reads the rest.
     if (request?.noVision?.size && !fromMemory) setDoing(stepFor(question, sent.filter(f => f.kind !== 'image')));
@@ -2621,7 +2659,12 @@ async function runInference() {
       // The question this one replies to: with the globe off, a reply
       // naming a place is searched as "plan a day hike near Pune" would be.
       if (answering && webAsk) args.about = turns.before.slice(0, 400);
-      const opening = openChatStream(args, webAsk);
+      // The pages read for its links: PeerSky answers from them, no search.
+      if (linked) {
+        args.pages = linked.pages;
+        args.unread = linked.unread;
+      }
+      const opening = openChatStream(args, webAsk || !!linked);
       // Stopped before PeerSky handed the stream over: close it when it does.
       opening.then(s => { if (controller.signal.aborted) s.close(); }, () => {});
       stream = await untilStop(opening, controller.signal);
@@ -2657,7 +2700,8 @@ async function runInference() {
           sources = searching.done.sources;
           // Searched for a question with files: the words searched, which
           // came from them, are named. The files themselves did not go.
-          setWebNote(msgEl, fileSearch && searching.done.searched ? filesNote(searching.queries) : noteReason(searching.done) || (turnedOn ? 'auto' : null));
+          // The links' own note stays, set when they were read.
+          if (!linked) setWebNote(msgEl, fileSearch && searching.done.searched ? filesNote(searching.queries) : noteReason(searching.done) || (turnedOn ? 'auto' : null));
           showSources(bubble, sources);
         }
         continue;
@@ -2832,6 +2876,15 @@ async function runInference() {
     }
     updateSendButton();
   }
+}
+
+// The text of a PDF a link points to, read with the reader attached PDFs
+// get (files.js), its text only.
+async function pdfText(bytes, name) {
+  const title = String(name || 'page').replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 120);
+  const file = new File([bytes], /\.pdf$/i.test(title) ? title : title + '.pdf', { type: 'application/pdf' });
+  const { items } = await readFile(file, { vision: false });
+  return items.filter(i => i.kind === 'text').map(i => i.text).join('\n');
 }
 
 // A chat stream read through the bridge, so Stop can end it right away. The
