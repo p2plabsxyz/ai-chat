@@ -6,7 +6,7 @@ import {
 } from './attachments.js';
 import { FileProblem, problemLines, readFile, shrinkPicture } from './files.js';
 import { JUMP_AFTER, followAfterScroll, phaseAfter, scrollsUp, whenSent } from './queue.js';
-import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, stageNames, waitText, waitsOnDevices } from './route.js';
+import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { Mic, Player, RATE, speechLang } from './voice.js';
 import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, putMedia, seconds } from './media.js';
@@ -1643,6 +1643,23 @@ function setMessageRoute(div, route) {
   const names = route ? stageNames(route) : '';
   roleEl.title = names ? 'Split across ' + names : '';
   setContinued(div, route?.continued || []);
+  setSplit(div, route ? splitText(route) : '');
+}
+
+// A short note under a split answer: the layers each device ran and its
+// part of the model, kept with the chat.
+function setSplit(div, text) {
+  let note = div.querySelector('.msg-split');
+  if (!text) {
+    note?.remove();
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'msg-split';
+    div.querySelector('.msg-bubble').after(note);
+  }
+  note.textContent = text;
 }
 
 // A short note under an answer that another device carried on because the
@@ -2737,6 +2754,12 @@ async function runInference() {
         setLabel(runLabel(route, chunk.route));
         showDevices(devicesText(route));
         if (!started && !msgEl.querySelector('.msg-slow')) armSlow(SLOW_AFTER);
+      }
+      // Another device split the answer: how, once it is over.
+      if (chunk.served && typeof chunk.served === 'object' && route) {
+        route = withServed(route, chunk.served);
+        setMessageRoute(msgEl, route);
+        continue;
       }
       // The device running the answer stopped, and another one carries it
       // on from where it was. Nothing of the answer is lost or said twice.

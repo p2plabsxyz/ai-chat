@@ -30,11 +30,44 @@ export function cleanRoute (route) {
     out.continued = route.continued.slice(-4).map((name) => String(name || '').slice(0, 64))
   }
   // The devices that run it and the memory each holds for it, by name only.
-  const devices = (Array.isArray(route.devices) ? route.devices : []).slice(0, 8)
+  // In a split, the layers each one ran and its part of the model too.
+  const devices = (Array.isArray(route.devices) ? route.devices : []).slice(0, 16)
     .filter((d) => d && typeof d === 'object')
-    .map((d) => ({ name: String(d.name || '').slice(0, 64), bytes: Number.isFinite(d.bytes) && d.bytes > 0 ? Math.round(d.bytes) : 0, self: d.self === true }))
+    .map((d) => ({
+      name: String(d.name || '').slice(0, 64),
+      bytes: Number.isFinite(d.bytes) && d.bytes > 0 ? Math.round(d.bytes) : 0,
+      self: d.self === true,
+      ...(Number.isInteger(d.layers) && d.layers >= 0 && d.layers <= 4096 ? { layers: d.layers } : {}),
+      ...(Number.isFinite(d.modelBytes) && d.modelBytes > 0 ? { modelBytes: Math.round(d.modelBytes) } : {})
+    }))
   if (devices.length) out.devices = devices
   return out
+}
+
+/**
+ * A route with how another device split the answer, as PeerSky says at its
+ * end ({ served: { devices } }): those devices, by name, take the place of
+ * the one the answer went to.
+ */
+export function withServed (route, served) {
+  const devices = Array.isArray(served?.devices) ? served.devices : []
+  if (!route || devices.length < 2) return route
+  return cleanRoute({ ...route, devices: devices.map((d) => ({ ...d, self: false })) })
+}
+
+/**
+ * How a split ran, under its answer: "Split: MacBook 40 layers (19.8 GB) ·
+ * Studio 40 layers (19.6 GB)", the layers each device ran and its part of
+ * the model. '' for an answer one device ran.
+ */
+export function splitText (route) {
+  const list = (Array.isArray(route?.devices) ? route.devices : []).filter((d) => Number.isInteger(d.layers))
+  if (list.length < 2) return ''
+  return 'Split: ' + list.map((d) => {
+    const name = d.name || (d.self ? 'This computer' : 'Another device')
+    const layers = `${d.layers} ${d.layers === 1 ? 'layer' : 'layers'}`
+    return d.modelBytes > 0 ? `${name} ${layers} (${(d.modelBytes / GB).toFixed(1)} GB)` : `${name} ${layers}`
+  }).join(' \u00B7 ')
 }
 
 export function isSplit (route) {
