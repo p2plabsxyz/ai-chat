@@ -103,7 +103,9 @@ export function searchStep (state, step) {
         done: {
           searched: step.searched === true,
           reason: ['blocked', 'offline', 'no-results'].includes(step.reason) ? step.reason : null,
-          sources: cleanSources(step.sources)
+          sources: cleanSources(step.sources),
+          // Not searched, though the answer may be out of date without the web.
+          ...(step.searched !== true && step.stale === true ? { stale: true } : {})
         }
       }
     default:
@@ -167,6 +169,8 @@ export function webNote (reason) {
       .map((u) => `Could not read ${linkLabel(u.u)}: ${whyText(String(u.w || ''), Number.isInteger(u.s) ? u.s : 0)}.`)
     return lines.join(' ')
   }
+  // With the globe off: who someone is, what something is, how it stands now.
+  if (reason === 'stale') return 'This answer is from the model alone, so it may be out of date. Turn on the globe to search the web for questions like this.'
   if (reason === 'blocked' || reason === 'offline') return 'Could not search the web, so this answer is from the model alone.'
   if (reason === 'no-results') return 'The web search found nothing, so this answer is from the model alone.'
   return ''
@@ -192,9 +196,11 @@ export function linksNote (unread) {
   return list.length ? LINKS_NOTE + JSON.stringify(list) : null
 }
 
-// The reason a search's end gives for a note: only when it searched and
-// found nothing to read.
+// The reason a search's end gives for a note: when it searched and found
+// nothing to read, or did not search a question whose answer may be out
+// of date ('stale').
 export function noteReason (done) {
+  if (done && !done.searched && done.stale === true) return 'stale'
   return done?.searched && !done.sources?.length ? done.reason : null
 }
 
