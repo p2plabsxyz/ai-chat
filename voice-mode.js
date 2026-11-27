@@ -622,6 +622,17 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
         showSaid(mine.text, true)
         for (const sentence of mine.feed.push(text)) line(mine, sentence)
       },
+      // The words so far were the model's thinking, not its answer (a
+      // server that sends thinking inside the answer, known only at its
+      // closing tag): what is still in line is not said, and the answer
+      // starts over.
+      restart () {
+        if (speech !== mine) return
+        mine.queue.length = 0
+        mine.feed = new SentenceFeed()
+        mine.text = ''
+        showSaid('', true)
+      },
       end ({ answer, aborted } = {}) {
         if (speech !== mine) return
         setTap(null)

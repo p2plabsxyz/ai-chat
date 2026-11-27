@@ -2786,7 +2786,11 @@ async function runInference() {
       if (me.phase !== 'writing') {
         me.phase = phaseAfter(me.phase, { reasoning: chunkReasoning || parts.thought, answer: parts.answer });
       }
-      // Voice mode speaks the answer as it comes.
+      // Voice mode speaks the answer as it comes. What it was given turned
+      // out to be thinking (a server that sends it inside the answer, its
+      // closing tag only now): no more of that is said, and the answer
+      // itself starts.
+      if (tap && parts.answer.length < tapped) { tap.restart?.(); tapped = 0; }
       if (tap && parts.answer.length > tapped) { tap.delta(parts.answer.slice(tapped)); tapped = parts.answer.length; }
       // A model that writes the same thing over and over is stopped, its
       // first copy kept (repeat.js).
