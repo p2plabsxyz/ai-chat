@@ -18,6 +18,7 @@ import { NEW_CHAT, Shelf } from './chats.js';
 import { appsAsked, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
 import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
+import { pdfExportProblem } from './pdf-export-problem.js';
 import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
@@ -1248,7 +1249,16 @@ document.getElementById('pdf-btn').addEventListener('click', async () => {
   const fileName = sessionTitle.replace(/[^\p{L}\p{N}\s._-]/gu, '').trim() + '.pdf';
 
   if (window.peersky?.printToPdf) {
-    await window.peersky.printToPdf(html, fileName);
+    // An export that made no PDF did nothing the person could see. They are
+    // told why now, a call that fails outright included.
+    let result;
+    try {
+      result = await window.peersky.printToPdf(html, fileName);
+    } catch {
+      result = { error: 'failed' };
+    }
+    const problem = pdfExportProblem(result);
+    if (problem) say(problem, { long: true });
     return;
   }
   const blob = new Blob([html], { type: 'text/html' });
