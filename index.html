@@ -5,6 +5,7 @@
     <link rel="icon" type="image/png" href="peersky://static/assets/ai-chat.ico" />
     <title>AI Chat</title>
     <link rel="stylesheet" href="./model-menu.css" />
+    <link rel="stylesheet" href="./agents.css" />
     <style>
       @import url("browser://theme/vars.css");
 
@@ -727,6 +728,8 @@
           <span id="sidebar-title">AI Chat</span>
           <button type="button" id="new-chat-btn" class="icon-btn" title="New chat" aria-label="New chat"><span class="icon" style="--icon: url(./assets/svg/plus.svg)"></span></button>
         </div>
+        <!-- Agents: helpers the person makes, each with its own chats (agents-ui.js). -->
+        <div id="agents-section"></div>
         <div id="history-search-wrap">
           <input id="history-search" type="search" placeholder="Search chats&#x2026;" autocomplete="off" />
         </div>
@@ -793,6 +796,7 @@
     <div id="chat-ctx-menu" class="ctx-menu">
       <button id="ctx-pin">Pin</button>
       <button id="ctx-rename">Rename</button>
+      <button id="ctx-agent">Make an agent from this chat</button>
       <button id="ctx-delete" class="danger">Delete</button>
     </div>
 
@@ -820,6 +824,7 @@
 
     <script type="module" src="./ai-off.js"></script>
     <script type="module" src="./llm-chat.js"></script>
+    <script type="module" src="./agents-ui.js"></script>
     <script type="module" src="./app-welcome.js"></script>
     <div id="print-footer">Created by PeerSky AI &middot; peersky://ai-chat</div>
   </body>

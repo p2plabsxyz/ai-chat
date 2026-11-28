@@ -18,4 +18,6 @@ With web search on, the model decides when the web helps. DuckDuckGo gets your q
 
 With a voice and a picture model from Settings > AI / LLMs, you can talk to it in voice mode, speak a message instead of typing, have answers read aloud, and ask it to draw. That runs on your devices too.
 
+Agents are helpers you make for a job you come back to, like keeping a reading list. An agent keeps its instructions, reads the notes, files and links you give it, and can search the web, read pages, read and write your P2PMD notes and open tabs. It asks before it changes anything, with the whole change on screen, and it runs on your own devices only. Share one as an invite; it never carries memory, notes, files or chats.
+
 Docs: https://github.com/p2plabsxyz/peersky-browser/blob/main/docs/LLM.md
