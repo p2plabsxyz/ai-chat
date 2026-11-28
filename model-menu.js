@@ -18,7 +18,7 @@ export function storageKey (appId) {
 /**
  * What the menu lists, from window._llmBridge.models().
  * @param {{ builtin?: boolean, selected?: string, models?: Array<object> }} info
- * @returns {{ fixed: string|null, entries: Array<{ id: string, name: string, where: string, vision: boolean, local: boolean }> }}
+ * @returns {{ fixed: string|null, entries: Array<{ id: string, name: string, where: string, vision: boolean, local: boolean, bytes: number }> }}
  *   fixed: the model's name when another server than PeerSky's own engine
  *   answers; it has no menu then.
  */
@@ -38,7 +38,9 @@ export function menuEntries (info) {
       name: String(m.name || 'Model').trim().slice(0, 200) || 'Model',
       where: String(m.where || '').trim().slice(0, 120),
       vision: m.vision === true,
-      local: m.local === true
+      local: m.local === true,
+      // Its file's size, 0 when not known.
+      bytes: Number.isFinite(m.bytes) && m.bytes > 0 ? Math.round(m.bytes) : 0
     })
   }
   return { fixed: null, entries }

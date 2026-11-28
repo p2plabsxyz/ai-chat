@@ -134,6 +134,63 @@ function selfFacts (entries, question, { sessionId = '' } = {}) {
   return out.reverse()
 }
 
+/**
+ * What the person said of themselves on this computer, for a question that
+ * asks for all of it ("what do you know about me?", "who am I?"): their own
+ * words, newest first, at most eight, each one line. None for a question
+ * that names a thing they spoke of ("what's my dog's name?"), which a model
+ * answers from that line, nor for any other question. What other devices
+ * sent is left out: AI Chat shows these words as its own answer.
+ */
+export function saidOfSelf (entries, question) {
+  const text = String(question || '').slice(0, 4000)
+  if (!Array.isArray(entries) || !asksAboutMe(text)) return []
+  const said = entries.filter((entry) => entry && !entry.device && saysOfSelf(entry))
+  if (!said.length) return []
+  const asked = plainWords(text)
+  for (const entry of said) for (const word of plainWords(entry.content)) if (asked.has(word)) return []
+  const seen = new Set()
+  const out = []
+  for (const entry of said.slice().reverse()) {
+    const line = oneLine(entry.content, LINE_CHARS)
+    const key = line.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(line)
+    if (out.length === SELF_FACTS) break
+  }
+  return out
+}
+
+/**
+ * AI Chat's own answer to "what do you know about me?": what the person
+ * said of themselves, in their own words, as a list. Their words are shown
+ * as they wrote them, so the marks Markdown reads are escaped. '' with
+ * nothing said.
+ */
+export function aboutMeAnswer (lines) {
+  const said = (Array.isArray(lines) ? lines : []).filter((line) => typeof line === 'string' && line.trim())
+  if (!said.length) return ''
+  return 'Here is what you told me about yourself in earlier chats:\n\n' + said.map((line) => '- ' + line.replace(/\s+/g, ' ').trim().replace(/[\\*_`~]/g, '\\$&')).join('\n')
+}
+
+// A model up to this size (about 2.5B parameters) is not asked "what do you
+// know about me?": given the one line a person had said of themselves,
+// Qwen3.5 0.8B answered that it is a model with no dog, four times in six.
+export const SMALL_MODEL_BYTES = 1.75 * 1024 ** 3
+
+/**
+ * Whether the model that answers is a small one: the one picked, or with
+ * Automatic and no model named for the question, the smallest there is. A
+ * model whose size is not known is not counted.
+ * @param {{ bytes?: number }|null} model The model that answers, when known.
+ * @param {Array<{ bytes?: number }>} [models] Every model in the menu.
+ */
+export function answerModelIsSmall (model, models = []) {
+  const sizes = (model ? [model] : Array.isArray(models) ? models : []).map((entry) => Number(entry?.bytes)).filter((bytes) => Number.isFinite(bytes) && bytes > 0)
+  return sizes.length > 0 && Math.min(...sizes) <= SMALL_MODEL_BYTES
+}
+
 // What may come before the first word of a line: list marks and numbers.
 const LIST_MARKS = /^\s*(?:[-*+#>]+\s*|\d+[.)]\s*)*$/
 const SPACE = /\s/
@@ -216,9 +273,10 @@ export function memoryContextWith (entries, question, { room = RELEVANT_CHARS, s
   const lines = []
   const devices = new Set()
   let used = 0
-  for (const group of kept) {
+  // What the person said of themselves goes newest first.
+  for (const group of picked.me ? kept.slice().reverse() : kept) {
     for (const e of group.entries) {
-      const line = memoryLine(e)
+      const line = picked.me ? saidLine(e) : memoryLine(e)
       if (used + line.length > max) break
       lines.push(line)
       if (e.device) devices.add(e.device)
@@ -230,11 +288,18 @@ export function memoryContextWith (entries, question, { room = RELEVANT_CHARS, s
   // Given as lines, newest last, Qwen3.5 0.8B named the newest in 0 of 9
   // answers; with the older ones after it, in 4 of 12; alone, in 12 of 12.
   if (recent && latest.length) return lastWork(all, apps, max)
-  // Asked about themselves: what they said, to answer from.
-  const head = picked.me
-    ? '\n\nWhat the person said about themselves in earlier chats in PeerSky. The question is about them: answer it from these lines'
-    : "\n\nFrom the person's earlier chats in PeerSky, picked for this question. Use them only if the question needs them"
-  return { text: head + (devices.size ? '. ' + FROM_DEVICES : ':') + '\n' + lines.join('\n'), devices: [...devices] }
+  // Asked about themselves: each line says who said it, and what to do
+  // comes after the lines. Given as "user: My dog is called Biscuit", with
+  // the ask before them, Qwen3.5 0.8B took "my" for itself and answered
+  // that it is a model with no dog (20 of 36 answers right; 26 of 36 this
+  // way).
+  if (picked.me) {
+    return {
+      text: '\n\nThe person you are talking with told you this about themselves in earlier chats in PeerSky, newest first' + (devices.size ? '. ' + FROM_DEVICES : ':') + '\n' + lines.join('\n') + '\nTheir question is about themselves. Answer it from what they said, starting with "You".',
+      devices: [...devices]
+    }
+  }
+  return { text: "\n\nFrom the person's earlier chats in PeerSky, picked for this question. Use them only if the question needs them" + (devices.size ? '. ' + FROM_DEVICES : ':') + '\n' + lines.join('\n'), devices: [...devices] }
 }
 
 // What another device sent is quoted data: said so, every time it is used.
@@ -245,6 +310,13 @@ const FROM_DEVICES = 'Lines marked "on" a device are from the person\'s other de
 function memoryLine (e) {
   if (!e.device) return '[' + e.appId + ' ' + String(e.ts || '').slice(0, 16) + '] ' + e.role + ': ' + e.content.slice(0, LINE_CHARS)
   return '[' + e.appId + ' on ' + e.device + ' ' + String(e.ts || '').slice(0, 16) + '] ' + e.role + ': ' + JSON.stringify(oneLine(e.content, LINE_CHARS))
+}
+
+// What the person said of themselves, as a line that says who said it:
+// one line in quotes, so "my dog" stays the person's.
+function saidLine (e) {
+  const text = JSON.stringify(oneLine(e.content, LINE_CHARS))
+  return e.device ? '- The person said on ' + e.device + ': ' + text : '- The person said: ' + text
 }
 
 function oneLine (text, max) {

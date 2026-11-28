@@ -15,7 +15,7 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { asksPrivacy, keepsOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
-import { appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
+import { aboutMeAnswer, answerModelIsSmall, appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, saidOfSelf, wantsMemory, withAppEntries } from './memory.js';
 import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
@@ -1891,6 +1891,25 @@ async function buildMemoryContext(sessionId, contextTokens = 8192, question = ''
   } catch { return none; }
 }
 
+// What the person said of themselves on this computer, for a question that
+// asks for all of it (memory.js saidOfSelf). None when memory can't be read.
+async function saidByMe(question) {
+  try { return saidOfSelf(await window.llmMemory.list({ limit: MEMORY_LOOKBACK }), question); } catch { return []; }
+}
+
+// The model a question goes to, with its size: the one picked in the menu,
+// or with Automatic the one PeerSky plans for it. null when Automatic names
+// none, or with another server than PeerSky's own engine.
+function answeringModel(info) {
+  if (!modelMenu.builtin) return null;
+  if (modelMenu.value) return modelMenu.entry;
+  const planned = info?.route?.choice?.model;
+  if (!planned || typeof planned !== 'object') return null;
+  const listed = typeof planned.id === 'string' && planned.id ? modelMenu.entries.find(e => e.id === planned.id) : null;
+  if (listed?.bytes) return listed;
+  return Number.isFinite(planned.bytes) && planned.bytes > 0 ? { bytes: planned.bytes } : null;
+}
+
 // What the person's other devices remember about the question, from those
 // that share their memory with this computer, as entries marked with the
 // device. Only a question memory may answer goes to them, and never for
@@ -2733,6 +2752,18 @@ async function runInference() {
     // A question about the person ("what's my dog's name?") is answered from
     // what they said of themselves: its own words name nothing to say.
     const aboutMe = asksAboutMe(question);
+    // "What do you know about me?" on a small model: AI Chat lists what the
+    // person said of themselves, in their own words. Such a model took "my
+    // dog" for its own and said it had none. A larger one answers it, from
+    // the same lines (memory.js).
+    if (!made && aboutMe && !sent.length && !hasLinks(question) && memoryEnabled && window.llmMemory && !isIncognito(sessionId) && answerModelIsSmall(answeringModel(info), modelMenu.entries)) {
+      const mine = aboutMeAnswer(await untilStop(saidByMe(question), controller.signal));
+      if (mine && !controller.signal.aborted) {
+        assistantContent = mine;
+        made = true;
+        started = true;
+      }
+    }
     const remember = { kind: 'remember', topic: own.topic, about: aboutMe ? [] : memoryAbout(question) };
     if (!made && !helpOnly && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question) || aboutMe)) setDoing(remember);
     // Nor one PeerSky plans on a stranger's device ("Use public devices
