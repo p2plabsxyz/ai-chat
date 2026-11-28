@@ -15,7 +15,7 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { asksPrivacy, keepsOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
-import { appsAsked, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
+import { appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
 import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
@@ -2603,8 +2603,11 @@ async function runInference() {
     const linkOnly = !made && hasLinks(question) && typeof window._llmBridge?.readLinks === 'function';
     // A question about the past is answered from memory: that is its step
     // while memory is read, and until the words come when memory had it.
-    const remember = { kind: 'remember', topic: own.topic, about: memoryAbout(question) };
-    if (!made && !helpOnly && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question))) setDoing(remember);
+    // A question about the person ("what's my dog's name?") is answered from
+    // what they said of themselves: its own words name nothing to say.
+    const aboutMe = asksAboutMe(question);
+    const remember = { kind: 'remember', topic: own.topic, about: aboutMe ? [] : memoryAbout(question) };
+    if (!made && !helpOnly && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question) || aboutMe)) setDoing(remember);
     // Nor one PeerSky plans on a stranger's device ("Use public devices
     // when mine can't" is on, and none of the person's can answer): what
     // memory keeps never goes to the public mesh, so the question goes
@@ -2624,7 +2627,7 @@ async function runInference() {
     // memory when memory has it: no web search, whose "could not check the
     // web" led a small model to say it could not know, and no PeerSky docs
     // on the app it names.
-    const fromMemory = !!memCtx && (asksRecent(question) || pointsBack(question));
+    const fromMemory = !!memCtx && (asksRecent(question) || pointsBack(question) || aboutMe);
     if (!made) setDoing(fromMemory ? remember : own);
     // Nor one about privacy, answered from PeerSky's facts: with the globe
     // on, pages about other apps' security led a small model to say there

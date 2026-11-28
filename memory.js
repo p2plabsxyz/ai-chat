@@ -61,6 +61,79 @@ export function appsAsked (question) {
   return MEMORY_APPS.filter((app) => app.says.test(text)).map((app) => app.appId)
 }
 
+// A question about the person who asks: "what do you know about me?",
+// "what's my dog's name?", "where do I live?". Its words say little of what
+// it is about ("know", "name"), so the words-in-common rule found nothing,
+// and the model said it knew nothing about the person a chat after being
+// told. As the AI mesh reads such a question to keep it off the web
+// (asksAboutSelf): "what is my IP address?" is not one.
+const SELF_THINGS = "name|nickname|age|birthday|job|work|profession|address|home ?town|city|country|favou?rite [\\p{L}-]+(?: [\\p{L}-]+)?|allerg(?:y|ies)|hobb(?:y|ies)|pets?|dogs?|cats?|wife|husband|partner|girlfriend|boyfriend|kids?|children|son|daughter|mother|father|mom|mum|dad|brother|sister|friend"
+const ABOUT_ME = new RegExp("(?<![\\p{L}\\p{N}])(?:about (?:me|myself)|who am i|(?:do|did|can|could|would) you (?:still |even |really )?(?:know|remember|recall) (?:me(?![\\p{L}\\p{N}])|who i am|my (?:" + SELF_THINGS + ")|where i (?:live|work|study|am from)|what i (?:like|love|do for|am allergic to|told you|said about myself))|what(?:'s| is| are| was| were)? my (?:own |full |first |last |middle |real |best )?(?:" + SELF_THINGS + ")(?:'s? (?:" + SELF_THINGS + "))?|who(?:'s| is| are) my (?:" + SELF_THINGS + ")|when(?:'s| is| was) my (?:birthday|anniversary)|where (?:do|did) i (?:live|work|study|come from|grow up)|where am i from|what am i (?:allergic to|called|named)|what do i (?:do for (?:a living|work)|like|love|prefer|hate|dislike)|how old am i)(?![\\p{L}\\p{N}])", 'iu')
+
+/** Whether a question is about the person who asks it ("what do you know about me?"). */
+export function asksAboutMe (question) {
+  return ABOUT_ME.test(String(question || '').slice(0, 4000).replace(/[‘’]/g, "'"))
+}
+
+// What a person says of themselves, in their own words: "My name is Priya
+// and I live in Lisbon", "I'm allergic to peanuts", "call me Sam". A short
+// statement, never a question or an ask ("write my CV", "can you fix my
+// code").
+const SAYS_OF_SELF = /(?<![\p{L}\p{N}])(?:my [\p{L}\p{N}' -]{1,40}? (?:is|are|was|were|has|have|lives?|works?)|my name's|i(?:'m| am| was| live| lived| work| worked| study| have| had| own| like| love| prefer| hate| dislike| speak| moved| grew up| come from| was born| can't| cannot| don't| do not| never| always| usually)|call me|i go by)(?![\p{L}\p{N}])/iu
+const AN_ASK = /^\s*(?:please|pls|can you|could you|would you|will you|help|write|draft|make|create|build|fix|translate|summari[sz]e|explain|tell|show|give|find|search|look|plan|list|suggest|rewrite|what|who|whom|whose|where|when|which|why|how|is|are|do|does|did)\b/i
+const SELF_CHARS = 400
+
+function saysOfSelf (entry) {
+  if (entry?.role !== 'user' || typeof entry.content !== 'string') return false
+  const text = entry.content.trim().replace(/[‘’]/g, "'")
+  if (!text || text.length > SELF_CHARS || /[?？]\s*$/.test(text) || AN_ASK.test(text)) return false
+  return SAYS_OF_SELF.test(text)
+}
+
+// Words of three letters or more, each once, for matching a question about
+// the person with what they said: "dog" of "what's my dog's name?".
+const SELF_COMMON = new Set('the and you your what whats who where when which how are was were does did know about tell name called have has for with that this from'.split(' '))
+function plainWords (text) {
+  const out = new Set()
+  for (const match of String(text || '').slice(0, 4000).toLowerCase().matchAll(WORD)) {
+    const word = match[0].replace(/['’](?:s|m|re|ve|d|ll)?$/, '').replace(/['’-]+$/, '')
+    if (word.length >= 3 && !SELF_COMMON.has(word)) out.add(word.length > 4 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word)
+  }
+  return out
+}
+
+// At most this many of the things a person said of themselves go with a
+// question about them.
+const SELF_FACTS = 8
+
+/**
+ * What the person said of themselves that bears on a question about them:
+ * the statements that share a word with it ("dog", "live", "allergic"), or
+ * with none that do ("what do you know about me?"), the newest ones. Each
+ * is the person's own message alone, oldest first.
+ */
+function selfFacts (entries, question, { sessionId = '' } = {}) {
+  const said = []
+  entries.forEach((entry, index) => {
+    if (!entry || (sessionId && entry.sessionId === sessionId) || !saysOfSelf(entry)) return
+    said.push({ entries: [entry], index, text: entry.content, asked: true, answered: false })
+  })
+  if (!said.length) return []
+  const asked = plainWords(question)
+  const close = said.filter((group) => { for (const word of plainWords(group.text)) if (asked.has(word)) return true; return false })
+  // Said twice, the newest stays.
+  const seen = new Set()
+  const out = []
+  for (const group of (close.length ? close : said).slice().reverse()) {
+    const key = group.text.trim().toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(group)
+    if (out.length === SELF_FACTS) break
+  }
+  return out.reverse()
+}
+
 // What may come before the first word of a line: list marks and numbers.
 const LIST_MARKS = /^\s*(?:[-*+#>]+\s*|\d+[.)]\s*)*$/
 const SPACE = /\s/
@@ -157,7 +230,10 @@ export function memoryContextWith (entries, question, { room = RELEVANT_CHARS, s
   // Given as lines, newest last, Qwen3.5 0.8B named the newest in 0 of 9
   // answers; with the older ones after it, in 4 of 12; alone, in 12 of 12.
   if (recent && latest.length) return lastWork(all, apps, max)
-  const head = "\n\nFrom the person's earlier chats in PeerSky, picked for this question. Use them only if the question needs them"
+  // Asked about themselves: what they said, to answer from.
+  const head = picked.me
+    ? '\n\nWhat the person said about themselves in earlier chats in PeerSky. The question is about them: answer it from these lines'
+    : "\n\nFrom the person's earlier chats in PeerSky, picked for this question. Use them only if the question needs them"
   return { text: head + (devices.size ? '. ' + FROM_DEVICES : ':') + '\n' + lines.join('\n'), devices: [...devices] }
 }
 
@@ -189,6 +265,12 @@ function pickExchanges (entries, question, { sessionId = '', least = 2 } = {}) {
   const back = pointsBack(text)
   const apps = appsAsked(text)
   const recent = RECENT.test(text.slice(0, 4000))
+  // About the person: what they said of themselves answers it, and nothing
+  // else is mixed in.
+  if (asksAboutMe(text) && !apps.length && !recent) {
+    const kept = selfFacts(entries, text, { sessionId })
+    if (kept.length) return { kept, all: kept, apps, recent: false, latest: [], me: true }
+  }
   if (!asked.size && !back && !apps.length && !recent) return null
   const all = exchangesOf(entries, { sessionId })
   const need = Math.max(1, least)
@@ -258,7 +340,7 @@ export function memoryAbout (question) {
  */
 export function wantsMemory (question) {
   const text = String(question || '').slice(0, 4000)
-  return topicWords(text).size > 0 || pointsBack(text) || appsAsked(text).length > 0 || RECENT.test(text)
+  return topicWords(text).size > 0 || pointsBack(text) || appsAsked(text).length > 0 || RECENT.test(text) || asksAboutMe(text)
 }
 
 /**
