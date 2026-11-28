@@ -146,11 +146,22 @@ function isSvgText (text) {
   return s.slice(i, i + 4).toLowerCase() === '<svg' && (i + 4 === s.length || ' \t\r\n\f>/'.includes(s[i + 4]))
 }
 
+// Pictures the page cannot open: a phone's HEIC, a TIFF, a camera's raw
+// file, a Photoshop file. By their first bytes or their name.
+const UNREAD_PICTURE_EXT = new Set(['heic', 'heif', 'tif', 'tiff', 'psd', 'raw', 'cr2', 'nef', 'arw', 'dng'])
+function unreadPicture (ext, head) {
+  if (UNREAD_PICTURE_EXT.has(ext)) return true
+  if (!(head instanceof Uint8Array)) return false
+  if (ascii(head, 4, 4) === 'ftyp' && /^(heic|heix|hevc|mif1|msf1)$/.test(ascii(head, 8, 4))) return true
+  return startsWith(head, [0x49, 0x49, 0x2a, 0x00]) || startsWith(head, [0x4d, 0x4d, 0x00, 0x2a]) || ascii(head, 0, 4) === '8BPS'
+}
+
 /**
  * What a file is to AI Chat.
  * @param {{ name: string, type?: string, size?: number }} file
  * @param {Uint8Array} head Its first bytes, 4 KB or more.
  * @returns {{ kind: 'image'|'pdf'|'text'|'office'|'unsupported', reason?: string }}
+ *   reason 'picture-kind': a picture, of a kind the page cannot open.
  */
 export function fileKind (file, head) {
   const ext = extensionOf(file?.name)
@@ -161,14 +172,14 @@ export function fileKind (file, head) {
   if (sniffed === 'pdf') return { kind: 'pdf' }
   if (sniffed === 'image') return { kind: 'image' }
   if (sniffed === 'zip') return OFFICE_EXT.has(ext) ? { kind: 'office' } : { kind: 'unsupported' }
-  if (sniffed === 'media') return { kind: 'unsupported' }
+  if (sniffed === 'media') return unreadPicture(ext, head) ? { kind: 'unsupported', reason: 'picture-kind' } : { kind: 'unsupported' }
   // Text from here on, or nothing AI Chat reads.
   const text = decodeText(head, { partial: true, known: TEXT_EXT.has(ext) || type.startsWith('text/') })
   // A picture by its name whose start this does not know: the browser may
   // still open it, and says so when it cannot.
-  if (text === null) return IMAGE_EXT.has(ext) && ext !== 'svg' ? { kind: 'image' } : { kind: 'unsupported' }
+  if (text === null) return IMAGE_EXT.has(ext) && ext !== 'svg' ? { kind: 'image' } : unreadPicture(ext, head) ? { kind: 'unsupported', reason: 'picture-kind' } : { kind: 'unsupported' }
   if (ext === 'svg' || type === 'image/svg+xml' || isSvgText(text)) return { kind: 'image', svg: true }
-  if (MEDIA_EXT.has(ext) && !TEXT_EXT.has(ext)) return { kind: 'unsupported' }
+  if (MEDIA_EXT.has(ext) && !TEXT_EXT.has(ext)) return unreadPicture(ext, head) ? { kind: 'unsupported', reason: 'picture-kind' } : { kind: 'unsupported' }
   return { kind: 'text' }
 }
 

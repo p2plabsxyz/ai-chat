@@ -293,6 +293,10 @@ export function problemLines (problems, list) {
     const is = many ? 'are' : 'is'
     const line = {
       unsupported: `${who} ${is} not supported. AI Chat reads pictures, PDFs, text and Office files.`,
+      // A HEIC from a phone, a TIFF, a camera's raw file: a picture, but
+      // not one the page can open. "Not supported. AI Chat reads pictures"
+      // said nothing a person could act on.
+      'picture-kind': `${who} ${is} a kind of picture AI Chat cannot open. Save ${many ? 'them' : 'it'} as JPEG or PNG and attach ${many ? 'those' : 'that'}.`,
       'too-big': `${who} ${is} too big to attach. Files can be up to 64 MB, pictures up to 100 megapixels.`,
       empty: `${who} ${is} empty.`,
       folder: `${who} ${is} a folder. Attach the files in it instead.`,
