@@ -1510,9 +1510,24 @@ function drawChips() {
   attachList.hidden = pending.length === 0;
 }
 
+// The message box is as tall as its text, up to a limit. A tab restored
+// in the background has no width yet: measured then, the box came out 160
+// pixels tall, and stayed so until a reload. It is not measured while it
+// has no width, and is measured again whenever its width changes (the tab
+// comes into view, the window or the chat list changes size).
 function autoResize() {
+  if (!promptBox.clientWidth) return;
   promptBox.style.height = 'auto';
   promptBox.style.height = Math.min(promptBox.scrollHeight, 160) + 'px';
+}
+let promptWidth = 0;
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => {
+    const width = promptBox.clientWidth;
+    if (width === promptWidth) return;
+    promptWidth = width;
+    autoResize();
+  }).observe(promptBox);
 }
 
 function hasInput() {
