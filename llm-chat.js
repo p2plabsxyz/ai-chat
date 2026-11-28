@@ -13,7 +13,7 @@ import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, 
 import { store } from './store.js';
 import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
 import { openAnswer } from './places.js';
-import { asksPrivacy, privacyFacts } from './privacy.js';
+import { asksPrivacy, keepsOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
 import { appsAsked, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, wantsMemory, withAppEntries } from './memory.js';
 import { memoryAbout } from './memory.js';
@@ -1946,7 +1946,9 @@ async function requestFor(system, info, els, fresh, search) {
   });
   // Every file of the question went, whole or in part.
   const fits = fresh.every(m => !(notes.get(m)?.left.length));
-  return { messages, notes, noVision, empty, fits };
+  // A file or picture, of this question or an earlier one, goes with it.
+  const files = [...taken.values()].some(items => items.length > 0);
+  return { messages, notes, noVision, empty, fits, files };
 }
 
 // Under a question: which of its files the model did not see, or read in
@@ -2593,8 +2595,13 @@ async function runInference() {
     // while memory is read, and until the words come when memory had it.
     const remember = { kind: 'remember', topic: own.topic, about: memoryAbout(question) };
     if (!made && !helpOnly && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question))) setDoing(remember);
+    // Nor one PeerSky plans on a stranger's device ("Use public devices
+    // when mine can't" is on, and none of the person's can answer): what
+    // memory keeps never goes to the public mesh, so the question goes
+    // without it, and the other devices are not asked.
+    const stranger = cleanRoute(info?.route)?.public === true;
     // A reply to AI Chat's own question goes with the ask it answers.
-    const memory  = made || helpOnly || linkOnly ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
+    const memory  = made || helpOnly || linkOnly || stranger ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
     const memCtx  = memory.text;
     setMemoryNote(msgEl, memory.devices);
     // A question about privacy or security is answered from PeerSky's own
@@ -2664,6 +2671,9 @@ async function runInference() {
       }
       if (spoken) args.maxTokens = VOICE_MAX_TOKENS;
       if (fromMemory) args.docs = false;
+      // Files, pictures and what memory keeps stay on the person's own
+      // devices: PeerSky never sends such a question to the public mesh.
+      if (keepsOwn({ files: request.files, memory: !!memCtx && !request.lean })) args.private = true;
       // The question this one replies to: with the globe off, a reply
       // naming a place is searched as "plan a day hike near Pune" would be.
       if (answering && webAsk) args.about = turns.before.slice(0, 400);

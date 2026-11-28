@@ -27,6 +27,17 @@ export function asksPrivacy (question) {
 }
 
 /**
+ * Whether a question stays on the person's own devices whatever the public
+ * mesh's switch says: it carries a file or picture (of this message or an
+ * earlier one in the chat), or lines from AI memory. PeerSky then never
+ * plans it on a stranger's device (the main process's ownDevicesOnly).
+ * @param {{ files?: boolean, memory?: boolean }} carries
+ */
+export function keepsOwn ({ files = false, memory = false } = {}) {
+  return files === true || memory === true
+}
+
+/**
  * The facts to answer from, true for the way AI is set up.
  * @param {{ builtin?: boolean, publicMesh?: boolean }} setup builtin: PeerSky's
  *   own engine and AI mesh, rather than another server; publicMesh: questions
@@ -36,7 +47,7 @@ export function privacyFacts ({ builtin = true, publicMesh = false } = {}) {
   const runs = !builtin
     ? '- Answers come from the AI server the person set in Settings, which sees what they ask.'
     : publicMesh
-      ? "- AI runs on the person's own devices: on this computer, or on their other devices in their AI mesh, connected directly and encrypted. The public mesh is on, so when their devices can't answer, a question can run on someone else's device."
+      ? "- AI runs on the person's own devices: on this computer, or on their other devices in their AI mesh, connected directly and encrypted. The public mesh is on, so when their devices can't answer, a question can run on someone else's device. A question with their files, pictures, notes or AI memory stays on their own devices."
       : "- AI runs on the person's own devices: on this computer, or on their other devices in their AI mesh, connected directly and encrypted."
   return [
     'This question is about privacy or security. Answer from these facts, in plain words:',

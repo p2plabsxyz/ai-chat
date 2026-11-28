@@ -125,7 +125,7 @@ export function trustLine ({ builtin = true, publicMesh = false, incognito = fal
   const off = 'Only a question that needs the web, like news or weather, turns web search on.'
   if (!builtin || publicMesh) {
     const first = builtin
-      ? 'The public mesh is on, so questions may go to other people\'s computers.'
+      ? 'The public mesh is on, so questions may go to other people\'s computers. Your files, pictures and AI memory never do.'
       : 'Answers come from the AI server set in Settings > AI / LLMs.'
     const where = builtin ? 'Chats are kept on your devices.' : 'Chats are kept on this computer.'
     return [kept, first, web ? search : '', kept ? '' : where].filter(Boolean).join(' ')
