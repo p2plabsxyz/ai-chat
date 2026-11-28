@@ -214,13 +214,24 @@ function sourceLine (s) {
 }
 
 const SOURCE_LINE = /^(\d{1,2})\. \[((?:[^\\\]]|\\.){0,400})\]\((https?:\/\/[^\s()]{1,2048})\)$/
+const SOURCES_HEAD = '\n\nSources:\n'
 
-/** An answer with its sources after it, as it is saved and copied. */
+/**
+ * An answer with its sources after it, as it is saved and copied. A
+ * "Sources:" list the model wrote itself at the end of its answer stays the
+ * model's words: read back as it came (splitSources), it would show pages
+ * PeerSky never opened as the answer's sources. A blank line after its
+ * heading keeps it a list in the answer.
+ */
 export function withSources (answer, sources) {
-  const text = String(answer ?? '').trimEnd()
+  let text = String(answer ?? '').trimEnd()
+  if (splitSources(text).sources.length) {
+    const at = text.lastIndexOf(SOURCES_HEAD)
+    text = text.slice(0, at) + SOURCES_HEAD + '\n' + text.slice(at + SOURCES_HEAD.length)
+  }
   const list = cleanSources(sources)
   if (!list.length) return text
-  return `${text}\n\nSources:\n${list.map(sourceLine).join('\n')}`
+  return `${text}${SOURCES_HEAD}${list.map(sourceLine).join('\n')}`
 }
 
 /**
@@ -229,9 +240,9 @@ export function withSources (answer, sources) {
  */
 export function splitSources (text) {
   const s = String(text ?? '')
-  const at = s.lastIndexOf('\n\nSources:\n')
+  const at = s.lastIndexOf(SOURCES_HEAD)
   if (at < 0) return { answer: s, sources: [] }
-  const lines = s.slice(at + 11).split('\n')
+  const lines = s.slice(at + SOURCES_HEAD.length).split('\n')
   if (!lines.length || lines.length > MAX_SOURCES) return { answer: s, sources: [] }
   const parsed = []
   for (const line of lines) {
