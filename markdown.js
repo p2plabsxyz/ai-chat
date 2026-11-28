@@ -1031,6 +1031,21 @@ export function renderMarkdown (text, doc = globalThis.document, { onCopy } = {}
   return fragment;
 }
 
+// Puts a drawn answer (renderMarkdown's fragment) in `root` in place of what
+// it shows, keeping the nodes at its start that did not change. An answer
+// drawn again as it streams differs only at its end, so the page lays out
+// that end, not the whole answer every frame, and text selected further up
+// stays selected. Returns how many nodes were kept.
+export function patchChildren (root, fragment) {
+  const old = [...root.childNodes];
+  const next = [...fragment.childNodes];
+  let kept = 0;
+  while (kept < old.length && kept < next.length && old[kept].isEqualNode(next[kept])) kept++;
+  for (let i = old.length - 1; i >= kept; i--) root.removeChild(old[i]);
+  for (let i = kept; i < next.length; i++) root.appendChild(next[i]);
+  return kept;
+}
+
 // A model's thinking, apart from its answer: { thought, answer }. PeerSky's
 // own engine sends thinking apart. Another server, or a device on an older
 // PeerSky, may send it inside the answer: between <think> and </think> at

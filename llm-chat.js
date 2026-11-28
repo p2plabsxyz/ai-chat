@@ -1,4 +1,4 @@
-import { liveMarkdown, renderMarkdown, splitThink } from './markdown.js';
+import { liveMarkdown, patchChildren, renderMarkdown, splitThink } from './markdown.js';
 import { createModelMenu } from './model-menu.js';
 import {
   MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES,
@@ -245,8 +245,10 @@ function setBubble(bubble, text, markdown = false, live = false) {
   // An answer from the web keeps its sources at its end (web.js): they show
   // under it, and its [1], [2] link to them.
   const { answer, sources } = splitSources(text);
-  bubble.replaceChildren(renderMarkdown(live ? liveMarkdown(answer) : answer, document, { onCopy: safeCopy }));
-  linkCitations(bubble, sources, document);
+  // Drawn whole, then only what changed goes into the page (patchChildren).
+  const drawn = renderMarkdown(live ? liveMarkdown(answer) : answer, document, { onCopy: safeCopy });
+  linkCitations(drawn, sources, document);
+  patchChildren(bubble, drawn);
   showSources(bubble, sources);
 }
 
