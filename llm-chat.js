@@ -146,6 +146,7 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
     for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
     highlightActiveSession(savedSid);
     toBottom();
+    await keepCutAnswer(savedSid);
   } else if (savedSid && memoryEnabled && window.llmMemory) {
     try {
       const entries = await window.llmMemory.list({ sessionId: savedSid });
@@ -167,6 +168,26 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
   await loadSidebar();
   await modelInfoReady;
 })();
+
+// A chat whose answer was cut as PeerSky quit or the page closed: its
+// question and what was written of the answer go to memory now, as a
+// stopped answer's do. The page had no time to keep them, and the chat list
+// is read from memory: the chat showed once more, then could not be found.
+async function keepCutAnswer(sessionId) {
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return;
+  const chat = [...messagesEl.querySelectorAll('.message')];
+  const last = chat[chat.length - 1];
+  if (!last || last.dataset.role !== 'assistant' || !last._stopped) return;
+  const text = bubbleText(last.querySelector('.msg-bubble'));
+  if (!text.trim() || isNotice(text)) return;
+  const asked = chat.slice(0, -1);
+  // Kept already: it was stopped by hand, and went to memory then.
+  if (!questionsToKeep(asked.map(m => ({ role: m.dataset.role, kept: !m._unkept }))).length) return;
+  const ts = new Date().toISOString();
+  await keepQuestions(asked, sessionId, ts);
+  await saveToMemory('assistant', text, sessionId, { model: String(last._route?.model || '').slice(0, 128), route: last._route || null, web: last._webNote || null, ts });
+  saveMessages();
+}
 
 // The chat shown, as it is now, kept by PeerSky (store.js).
 function saveMessages() {
@@ -2080,10 +2101,11 @@ async function showMedia(msgEl, media, bytes = null) {
 
 // Under an answer that was stopped: why, and Retry. 'repeat': it kept
 // repeating itself. 'stop': the person stopped it, or the page was closed
-// or refreshed while it came. What was written stays as the message; with
-// nothing written yet, only the note shows.
+// or refreshed while it came. 'failed': it broke off part way, as when the
+// device running it left, and `said` is why. What was written stays as the
+// message; with nothing written yet, only the note shows.
 const STOPPED_NOTE = 'Stopped.';
-function setStopped(msgEl, why = 'repeat') {
+function setStopped(msgEl, why = 'repeat', said = '') {
   msgEl._stopped = why === 'repeat' ? 'repeat' : 'stop';
   const bubble = msgEl.querySelector('.msg-bubble');
   if (!bubbleText(bubble).trim()) bubble.hidden = true;
@@ -2093,7 +2115,7 @@ function setStopped(msgEl, why = 'repeat') {
     note.className = 'msg-note msg-stopped';
     bubble.after(note);
   }
-  note.textContent = (why === 'repeat' ? REPEAT_NOTE : STOPPED_NOTE) + ' ';
+  note.textContent = (why === 'failed' && said ? fullStop(said) : why === 'repeat' ? REPEAT_NOTE : STOPPED_NOTE) + ' ';
   const retry = document.createElement('button');
   retry.type = 'button';
   retry.className = 'msg-inline-btn';
@@ -2876,6 +2898,18 @@ async function runInference() {
     if (controller.signal.aborted || errorText(err) === 'Stopped') {
       setBubble(bubble, answer.trim() ? withSources(answer, sources) : '', true);
       if (me.reason !== 'restart') setStopped(msgEl, 'stop');
+    } else if (answer.trim()) {
+      // It broke off part way, as when the device running it left or went
+      // quiet: what was written stays, with why and Retry under it. It is
+      // kept as a stopped answer is, so the chat stays in the list.
+      failed = true;
+      const why = errorText(err);
+      setBubble(bubble, withSources(answer, sources), true);
+      setStopped(msgEl, 'failed', why);
+      if (needsSettings(why)) addSettingsLink(msgEl);
+      const ts = new Date().toISOString();
+      keptQuestions = await keepQuestions(chat, sessionId, ts).catch(() => false);
+      await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: route?.model || modelName(), route, web: msgEl._webNote, ts });
     } else { failed = true; showError(msgEl, errorText(err)); }
   } finally {
     controller.signal.removeEventListener('abort', stop);
@@ -2989,8 +3023,19 @@ function addReasoning(msgEl, label = 'Thinking') {
 // The message PeerSky wrote, without what Electron puts around an error from
 // the main process ("Error invoking remote method 'llm-iterate-next': Error: ").
 function errorText(err) {
-  const msg = String(err?.message || err || 'Something went wrong');
-  return msg.replace(/^Error invoking remote method '[^']*': /, '').replace(/^[A-Za-z]*Error: /, '');
+  const msg = String(err?.message || err || 'Something went wrong')
+    .replace(/^Error invoking remote method '[^']*': /, '').replace(/^[A-Za-z]*Error: /, '');
+  // The engine's words come with llama.cpp's own log lines after them:
+  // said plainly, as P2PMD and PeerPad say it.
+  if (/^llama\.cpp stopped/.test(msg)) return 'The model stopped while it was writing.';
+  return msg;
+}
+
+// A sentence ends with a full stop, whoever wrote it: "The other device
+// stopped answering" comes without one.
+function fullStop(text) {
+  const value = String(text || '').trim();
+  return !value || /[.!?…]$/.test(value) ? value : value + '.';
 }
 
 // Errors that the AI settings fix: no model chosen yet, AI turned off, or
