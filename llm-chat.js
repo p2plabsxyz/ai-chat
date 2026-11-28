@@ -189,6 +189,25 @@ async function keepCutAnswer(sessionId) {
   saveMessages();
 }
 
+// Messages the chat is about to lose, an edited one as it stood and those
+// Retry or an edit replace: what memory kept of them goes for good, so the
+// chat's count is what it shows and a search finds no word that was edited
+// away. Only what memory may hold: never a question it has not kept yet, a
+// notice, or an answer with no words.
+function forgetMessages(els) {
+  const sessionId = currentSessionId;
+  if (!memoryEnabled || !sessionId || isIncognito(sessionId) || typeof window.aiChatStore?.dropFromMemory !== 'function') return;
+  const entries = [];
+  for (const m of els) {
+    const role = m.dataset.role;
+    const content = bubbleText(m.querySelector('.msg-bubble'));
+    if (role === 'user' ? m._unkept : (!content.trim() || isNotice(content))) continue;
+    entries.push({ role, content: content.slice(0, 100000) });
+  }
+  if (!entries.length) return;
+  Promise.resolve(window.aiChatStore.dropFromMemory({ sessionId, entries })).then(() => loadSidebar()).catch(() => {});
+}
+
 // The chat shown, as it is now, kept by PeerSky (store.js).
 function saveMessages() {
   // An incognito chat is kept nowhere.
@@ -1689,9 +1708,13 @@ function addMessage(role, content, save = true, route = null, attached = null, w
       if (!newContent && !div._files?.length) return;
       // One answer at a time: a second would take over Stop from the first.
       if (run) { say('Wait for the answer, or stop it, before you edit.'); return; }
+      const msgs = [...messagesEl.querySelectorAll('.message')];
+      // The message as it was and all that came after it leave memory with
+      // the page: the new words are kept with their answer.
+      forgetMessages(msgs.slice(msgs.indexOf(div)));
+      div._unkept = true;
       setBubble(bubble, newContent);
       editArea.classList.remove('open');
-      const msgs = [...messagesEl.querySelectorAll('.message')];
       msgs.slice(msgs.indexOf(div) + 1).forEach(m => m.remove());
       runInference();
     });
@@ -1701,6 +1724,8 @@ function addMessage(role, content, save = true, route = null, attached = null, w
       if (run) { say('Wait for the answer, or stop it, before you retry.'); return; }
       const allMsgs = [...messagesEl.querySelectorAll('.message')];
       const idx = allMsgs.indexOf(div);
+      // The answer Retry replaces, and anything after it, leave memory too.
+      forgetMessages(allMsgs.slice(idx));
       allMsgs.slice(idx).forEach(m => m.remove());
       runInference();
     });
