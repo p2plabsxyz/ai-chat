@@ -678,7 +678,10 @@ async function loadSidebar() {
     titleEl.textContent = getTitles()[s.sessionId] || s.title || 'Untitled';
     const metaEl = document.createElement('div');
     metaEl.className = 'history-item-meta';
-    metaEl.textContent = relTime(s.ts) + ' \u00B7 ' + s.messageCount + ' msg';
+    // Its time and count, kept to tell the time again as it passes.
+    metaEl.dataset.ts = s.ts || '';
+    metaEl.dataset.count = String(s.messageCount);
+    metaEl.textContent = chatMeta(s.ts, s.messageCount);
     info.append(titleEl, metaEl);
 
     const dots = document.createElement('button');
@@ -699,6 +702,25 @@ async function loadSidebar() {
   }
   highlightActiveSession(currentSessionId);
 }
+
+// "5m ago · 4 msg" under a chat's name.
+function chatMeta(ts, count) {
+  return relTime(ts) + ' \u00B7 ' + count + ' msg';
+}
+
+// "just now" and "5m ago" move on by themselves: every half minute while
+// the page shows, and as it comes back into view. Written once, a chat
+// said "1m ago" for as long as the list stood.
+function refreshChatTimes() {
+  if (document.hidden) return;
+  for (const el of historyList.querySelectorAll('.history-item-meta')) {
+    if (!el.dataset.ts) continue;
+    const text = chatMeta(el.dataset.ts, el.dataset.count);
+    if (el.textContent !== text) el.textContent = text;
+  }
+}
+setInterval(refreshChatTimes, 30000);
+document.addEventListener('visibilitychange', refreshChatTimes);
 
 function highlightActiveSession(sid) {
   for (const el of historyList.querySelectorAll('.history-item')) {
@@ -1145,9 +1167,25 @@ document.getElementById('history-search').addEventListener('input', async () => 
   }
   // A later key press has its own search.
   if (mine !== historyQuery) return;
-  for (const item of historyList.querySelectorAll('.history-item')) {
+  let shown = 0;
+  const items = historyList.querySelectorAll('.history-item');
+  for (const item of items) {
     const title = item.querySelector('.history-item-title')?.textContent.toLowerCase() || '';
-    item.style.display = q && !title.includes(q) && !inside.has(item.dataset.sessionId) ? 'none' : '';
+    const hide = q && !title.includes(q) && !inside.has(item.dataset.sessionId);
+    item.style.display = hide ? 'none' : '';
+    if (!hide) shown++;
+  }
+  // Nothing found: said so, in place of an empty list.
+  let none = historyList.querySelector('.history-none');
+  if (q && items.length && !shown) {
+    if (!none) {
+      none = document.createElement('div');
+      none.className = 'history-empty history-none';
+      historyList.appendChild(none);
+    }
+    none.textContent = 'No chats match.';
+  } else {
+    none?.remove();
   }
 });
 
