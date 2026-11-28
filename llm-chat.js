@@ -1326,7 +1326,9 @@ document.getElementById('pdf-btn').addEventListener('click', async () => {
     || 'AI Chat';
   const sessionTitle = rawTitle.replace(/^\u{1F4CC}\s*/u, '').trim() || 'AI Chat';
   const html = buildPrintHtml(sessionTitle);
-  const fileName = sessionTitle.replace(/[^\p{L}\p{N}\s._-]/gu, '').trim() + '.pdf';
+  // "Is it open today?" is "Is it open today.pdf": no mark left at the end
+  // to double the dot or to hide the file.
+  const fileName = (sessionTitle.replace(/[^\p{L}\p{N}\s._-]/gu, '').replace(/\s+/g, ' ').replace(/^[\s.]+|[\s.]+$/g, '') || 'AI Chat') + '.pdf';
 
   if (window.peersky?.printToPdf) {
     // An export that made no PDF did nothing the person could see. They are
