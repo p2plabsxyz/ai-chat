@@ -545,6 +545,29 @@
       #mic-btn.writing .icon { animation: gen-pulse 1.2s ease-in-out infinite; }
 
       /* Voice mode: a calm view over the chat. */
+      /* A wide window: the conversation keeps to a column a person can
+         read. Left to fill a 27 inch screen, an answer ran to lines of 190
+         characters with its question at the far edge. */
+      #messages, #message-form { padding-inline: max(1rem, calc((100% - 960px) / 2)); }
+
+      /* A narrow window, or a page zoomed in: the chats step aside so the
+         conversation has the width, and Chats by the header brings them
+         back over it. They kept their 280 pixels before, and the answer
+         was left a strip a few words wide. */
+      #chats-btn, #chats-shade { display: none; }
+      @media (max-width: 700px) {
+        #chats-btn { display: inline-flex; margin-right: auto; }
+        #sidebar { display: none; }
+        #app.chats-open #sidebar {
+          display: flex; position: fixed; z-index: 30; top: 0; bottom: 0; left: 0;
+          width: min(300px, 86vw); min-width: 0; box-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
+        }
+        #app.chats-open #chats-shade { display: block; position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.35); }
+        .message { max-width: 92%; }
+        #chat-header { gap: 0.4rem; }
+        #incognito-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      }
+
       #chat-panel { position: relative; }
       .voice-mode {
         position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center;
@@ -713,8 +736,12 @@
         </footer>
       </aside>
 
+      <div id="chats-shade"></div>
       <section id="chat-panel">
         <div id="chat-header">
+          <button type="button" id="chats-btn" class="icon-btn" aria-label="Chats" aria-expanded="false" aria-controls="sidebar" title="Chats">
+            <span class="icon" style="--icon: url(./assets/svg/list.svg); width: 20px; height: 20px"></span>
+          </button>
           <span id="incognito-note" hidden><span class="icon" style="--icon: url(./assets/svg/ghost.svg)"></span>Incognito: this chat is not saved to memory</span>
           <button type="button" id="incognito-btn" class="icon-btn" aria-pressed="false" aria-label="Incognito chat" title="Incognito: this chat is not saved to memory">
             <span class="icon" style="--icon: url(./assets/svg/ghost.svg); width: 18px; height: 18px"></span>

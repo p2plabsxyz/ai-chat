@@ -838,6 +838,27 @@ document.getElementById('delete-confirm').addEventListener('click', async () => 
 
 newChatBtn.addEventListener('click', () => { startNewSession(); loadSidebar(); promptBox.focus(); });
 
+// On a narrow window, or a page zoomed in, the chats are behind the Chats
+// button by the header (index.html): it shows them over the conversation,
+// and they go again once a chat is picked, a new one started, or anything
+// else is pressed.
+const appEl = document.getElementById('app');
+const chatsBtn = document.getElementById('chats-btn');
+function showChats(on) {
+  appEl.classList.toggle('chats-open', on);
+  chatsBtn.setAttribute('aria-expanded', String(on));
+}
+chatsBtn.addEventListener('click', () => showChats(!appEl.classList.contains('chats-open')));
+document.getElementById('chats-shade').addEventListener('click', () => showChats(false));
+newChatBtn.addEventListener('click', () => showChats(false));
+historyList.addEventListener('click', (e) => {
+  if (e.target.closest('.history-item') && !e.target.closest('.history-item-dots')) showChats(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && appEl.classList.contains('chats-open')) showChats(false);
+});
+
+
 // The globe: web search on or off. Hidden in a PeerSky without it.
 webBtn.hidden = !searchAvailable();
 // The microphone and voice mode, in a PeerSky with voice.
