@@ -168,6 +168,9 @@ export function waitText (waiting, { model = '' } = {}) {
     .map((d) => String(d?.name || '').replace(/\s+/g, ' ').trim().slice(0, 30)).filter(Boolean)
   const who = names.length <= 2 ? names.join(' and ') : `${names[0]} and ${names.length - 1} more`
   const name = String(model || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+  // The device that was running the answer has gone quiet, and the AI mesh
+  // goes on: it waits for it, or moves the answer to another device.
+  if (waiting.reason === 'silent') return who ? `${who} ${names.length === 1 ? 'is' : 'are'} not answering. Still trying.` : 'A device is not answering. Still trying.'
   if (!names.length && !Array.isArray(waiting.devices) && waiting.why === 'loading') return name ? `Loading ${name}` : 'Loading the model'
   if (who && waiting.why === 'memory') return `Waiting for ${who} to free up memory`
   if (who && waiting.why === 'loading') return name ? `Loading ${name} on ${who}` : `Loading the model on ${who}`

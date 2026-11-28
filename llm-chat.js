@@ -2599,6 +2599,8 @@ async function runInference() {
   // The search's steps, and the sources the answer cites.
   let searching = null;
   let sources   = [];
+  // The line under the answer says a device is not answering (waitText).
+  let quiet     = false;
   // Whether web search turned itself on for this answer.
   let turnedOn  = false;
   // A map for a question about a place, asked for once web search is on.
@@ -2844,6 +2846,17 @@ async function runInference() {
         // those devices is not in use yet, so the line under the answer
         // does not say it is. The route puts it back when the answer starts.
         if (waitsOnDevices(chunk.waiting)) showDevices('');
+        // The device writing the answer has gone quiet, and the AI mesh is
+        // still trying: said in the line under the answer, in place of the
+        // memory in use, since the words above it stay. Back to the devices
+        // once words come again. A minute of nothing told a person less.
+        if (chunk.waiting?.reason === 'silent') {
+          quiet = true;
+          showDevices(waitWords);
+        } else if (quiet) {
+          quiet = false;
+          showDevices(devicesText(route));
+        }
         // The waiting line says why it takes long; once it is over, the
         // wait counts again.
         hideSlow();
