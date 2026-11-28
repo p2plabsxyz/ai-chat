@@ -44,12 +44,21 @@
   .ag-answer .msg-actions { opacity: 1; pointer-events: auto; }
 }
 .ag-side-chat-row { padding-left: 2.35rem; font-size: 0.8rem; gap: 0.4rem; }
+.ag-side-new .ag-side-chat-row { gap: 0.3rem; padding-left: calc(2.35rem - 14px - 0.3rem); }
 .ag-side-chat.active { background: var(--hover); box-shadow: inset 3px 0 0 var(--accent); }
 .ag-side-chat-time { flex-shrink: 0; font-size: 0.68rem; color: var(--muted); }
-.ag-side-chat.generating .ag-side-chat-title::after {
-  content: ''; display: inline-block; width: 6px; height: 6px; margin-left: 6px; vertical-align: middle;
+/* Working: the dot AI Chat's own chats have, before the time so a long
+   title never cuts it off. On the agent's row while its chats are hidden,
+   so a chat at work never goes unseen. */
+.ag-side-chat.generating .ag-side-chat-time::before, .ag-side-agent.generating .ag-side-row::after {
+  content: ''; display: inline-block; flex-shrink: 0; width: 6px; height: 6px; margin-right: 6px; vertical-align: middle;
   background: var(--accent); border-radius: 50%; animation: gen-pulse 1s ease-in-out infinite;
 }
+/* An ask waits in it: said where its time is. */
+.ag-side-chat.asking .ag-side-chat-time { color: var(--accent); font-weight: 600; }
+/* New chat, first under an agent, in the quiet color of AI Chat's own +. */
+.ag-side-new .ag-side-chat-row { color: var(--muted); }
+.ag-side-new .ag-side-chat-row:hover, .ag-side-new.active .ag-side-chat-row { color: var(--text); }
 .ag-side-empty { padding: 0.3rem 0.75rem 0.5rem; font-size: 0.78rem; line-height: 1.5; color: var(--muted); }
 .ag-side-link {
   all: unset; box-sizing: border-box; cursor: pointer; align-self: flex-start;
@@ -237,7 +246,7 @@ fieldset.ag-field.drop { outline: 2px dashed var(--accent); outline-offset: 6px;
   .ag-editor-more { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ag-step.running::before, .ag-step.asking::before, .ag-side-chat.generating .ag-side-chat-title::after { animation: none; }
+  .ag-step.running::before, .ag-step.asking::before, .ag-side-chat.generating .ag-side-chat-time::before, .ag-side-agent.generating .ag-side-row::after { animation: none; }
 }
 @media print {
   #agents-section, .ag-form, .ag-head, .ag-ask { display: none !important; }

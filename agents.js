@@ -36,7 +36,10 @@ export const WORDS = Object.freeze({
   cutInvite: 'This invite is cut or too long.',
   forget: 'Forget what this agent remembers?',
   remove: 'Delete this agent, its chats and what it remembers?',
-  incognito: 'Agents are not kept in an incognito window.'
+  incognito: 'Agents are not kept in an incognito window.',
+  newChat: 'New chat',
+  // An agent chat that asks to change something while another is shown.
+  waiting: 'Waiting for you'
 })
 
 // What an agent may do, in the editor's order and words.
@@ -306,6 +309,23 @@ export function mergeSteps (steps, next) {
   if (at === -1) list.push(next)
   else list[at] = next
   return list
+}
+
+/**
+ * An agent's chats as its list shows them, newest first: the ones PeerSky
+ * keeps, and the ones sent from this page that it does not list yet. A
+ * message sent is in its chat at once, not once the answer has come.
+ * running: [{ id, title, at }].
+ */
+export function sideChats (kept, running = []) {
+  const list = (Array.isArray(kept) ? kept : []).filter((c) => c && typeof c.id === 'string')
+  const ids = new Set(list.map((c) => c.id))
+  for (const chat of Array.isArray(running) ? running : []) {
+    if (!chat || typeof chat.id !== 'string' || ids.has(chat.id)) continue
+    ids.add(chat.id)
+    list.push({ id: chat.id, title: String(chat.title || ''), at: Number.isFinite(chat.at) ? chat.at : 0 })
+  }
+  return list.sort((a, b) => (b.at || 0) - (a.at || 0))
 }
 
 /** A new chat's id, as AI Chat makes them. */

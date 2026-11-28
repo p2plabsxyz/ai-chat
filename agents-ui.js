@@ -12,9 +12,10 @@ import { liveMarkdown, patchChildren, renderMarkdown } from './markdown.js';
 import { cleanRoute, routeLabel, waitText } from './route.js';
 import { readFile } from './files.js';
 import { cleanName } from './attachments.js';
+import { store } from './store.js';
 import {
   EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, askWords, blankAgent, deniedNote, knowsLabel, linkOf, mayDo, mergeSteps, modelNote, newChatId,
-  saveProblem, short, stepLine
+  saveProblem, short, sideChats, stepLine
 } from './agents.js';
 
 const api = window.aiAgents;
@@ -33,8 +34,15 @@ let builtin = true;
 let open = null;
 // Agents whose chats show under them.
 const expanded = new Set();
-// Runs on their way, by chat: they carry on while another chat is shown.
+// Runs on their way, by chat: they carry on while another chat is shown,
+// and an ask in one waits there for the person to come back.
 const live = new Map();
+// Each agent's new chat not sent yet: New chat finds it again, with what
+// was typed in it.
+const fresh = new Map();
+// Chats PeerSky has listed: one that goes from its list was deleted
+// elsewhere. A chat it never listed (not sent yet) stays as it is.
+const known = new Set();
 // The editor, while it is open.
 let editor = null;
 let lastFocus = null;
@@ -125,7 +133,13 @@ form.appendChild(composer);
 promptBox.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
-promptBox.addEventListener('input', () => { resize(); updateSend(); });
+promptBox.addEventListener('input', () => { resize(); updateSend(); keepDraft(); });
+
+// Each agent chat's message box keeps its own draft, the way AI Chat's own
+// chats do (store.js: kept by PeerSky, sealed), whatever is opened between.
+function keepDraft() {
+  if (open && !editor) store.setDraft(open.chatId, promptBox.value);
+}
 
 function resize() {
   promptBox.style.height = 'auto';
@@ -148,21 +162,10 @@ function closeChatsOverlay() {
   if (appEl.classList.contains('chats-open')) document.getElementById('chats-shade')?.click();
 }
 
-// What waits for the person in a chat that is being left is a no: an ask
-// belongs to the chat on screen.
-function denyAsk(chatId) {
-  const entry = live.get(chatId);
-  if (!entry?.ask) return;
-  const ask = entry.ask;
-  entry.ask = null;
-  entry.msg.askBox.replaceChildren();
-  Promise.resolve(api.answer(entry.run, ask.id, false)).catch(() => {});
-}
-
-// Back to AI Chat's own chat.
+// Back to AI Chat's own chat. A run of the agent chat left goes on, and an
+// ask in it waits there: leaving a chat never answers one.
 function leave() {
   if (!inAgentMode()) return;
-  if (open) denyAsk(open.chatId);
   body.replaceChildren();
   open = null;
   editor = null;
@@ -322,6 +325,7 @@ function askCard(entry, ask) {
     Promise.resolve(api.answer(entry.run, ask.id, allow)).catch(() => {});
     // The keyboard goes back to the message box.
     if (hadFocus && open?.chatId === entry.chatId) promptBox.focus();
+    drawSidebar();
   };
   const no = button('btn-cancel', WORDS.deny, () => answer(false));
   const yes = button('ag-primary', WORDS.allow, () => answer(true));
@@ -355,9 +359,14 @@ async function send(given, { resume = false } = {}) {
   const agent = agentOf(agentId);
   if (!agent) return;
   if (!resume && typeof given !== 'string') { promptBox.value = ''; resize(); }
+  // Sent: the box of this chat is empty now, and it is no longer the new
+  // chat waiting for this agent.
+  if (!resume) store.setDraft(chatId, '');
+  if (fresh.get(agentId) === chatId) fresh.delete(agentId);
   const box = messagesHost.firstElementChild?.classList.contains('ag-chat') ? messagesHost.firstElementChild : chatBox();
   box.querySelector('.ag-welcome')?.remove();
   let msg;
+  let question = null;
   if (resume) {
     // The answer it was on goes on in place.
     const last = box.lastElementChild;
@@ -366,20 +375,37 @@ async function send(given, { resume = false } = {}) {
     msg = answerMessage(agent);
     msg.setSteps(steps);
   } else {
-    box.appendChild(userMessage(text));
+    question = userMessage(text);
+    box.appendChild(question);
     msg = answerMessage(agent);
   }
   msg.el._msg = msg;
   msg.setStatus('Thinking…');
   box.appendChild(msg.el);
-  const entry = { agentId, chatId, box, msg, stream: null, run: null, ask: null, stopped: false, words: '' };
+  // In its agent's list at once, as the chat PeerSky keeps it from now on
+  // (sideChats), and working there until the answer is done.
+  const entry = { agentId, chatId, box, msg, stream: null, run: null, ask: null, stopped: false, words: '', title: short(text, 80), at: Date.now() };
   live.set(chatId, entry);
+  expanded.add(agentId);
   const shownHere = () => open?.chatId === chatId && !editor;
   if (shownHere()) toBottom();
   updateSend();
   drawSidebar();
   try {
-    const started = await api.run({ agent: agentId, chat: chatId, text, resume });
+    let started;
+    try {
+      started = await api.run({ agent: agentId, chat: chatId, text, resume });
+    } catch (err) {
+      // Refused before PeerSky took it: nothing was sent. What was typed
+      // goes back in this chat's box, and why is said in the chat.
+      if (question) {
+        question.remove();
+        if (!known.has(chatId) && !fresh.has(agentId)) fresh.set(agentId, chatId);
+        if (!store.draft(chatId)) store.setDraft(chatId, text);
+        if (open?.chatId === chatId && !editor && !promptBox.value) { promptBox.value = text; resize(); }
+      }
+      throw err;
+    }
     entry.stream = started.id;
     entry.run = started.run;
     if (entry.stopped) Promise.resolve(api.stop(entry.stream)).catch(() => {});
@@ -448,11 +474,12 @@ function onEvent(entry, event) {
     msg.setStatus('');
     const card = askCard(entry, event.ask);
     msg.askBox.replaceChildren(card);
-    // The chat is not on screen: nobody can see what is asked, so it is a no.
-    if (open?.chatId !== entry.chatId || editor) denyAsk(entry.chatId);
     // For the keyboard: the focus goes to Don't allow, never to Allow, and
     // only from an empty message box, so nobody typing answers by accident.
-    else if ((document.activeElement === promptBox || document.activeElement === document.body) && !promptBox.value) card._no.focus({ preventScroll: true });
+    // In a chat not on screen the ask waits for the person, and its row in
+    // the list says so; only its own two buttons answer it.
+    if (open?.chatId === entry.chatId && !editor && (document.activeElement === promptBox || document.activeElement === document.body) && !promptBox.value) card._no.focus({ preventScroll: true });
+    drawSidebar();
   }
   if (event.pdf) readPdf(entry, event.pdf);
   if (typeof event.content === 'string') {
@@ -507,6 +534,7 @@ function welcome(agent) {
         promptBox.value = starter + (/[.?!]$/.test(starter) ? '' : ' ');
         resize();
         updateSend();
+        keepDraft();
         promptBox.focus();
         promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
       });
@@ -529,13 +557,16 @@ function welcome(agent) {
 }
 
 let asked = 0;
+// An agent chat on screen: a kept one by its id, or with no id the agent's
+// new chat (the one left waiting, with its draft, or a new one).
 async function enter(agentId, chatId = null) {
   const agent = agentOf(agentId);
   if (!agent) return;
-  if (open && open.chatId !== chatId) denyAsk(open.chatId);
   const mine = ++asked;
   editor = null;
-  open = { agentId, chatId: chatId || newChatId() };
+  const id = chatId || fresh.get(agentId) || newChatId();
+  if (!chatId) fresh.set(agentId, id);
+  open = { agentId, chatId: id };
   expanded.add(agentId);
   appEl.classList.add('agent-mode');
   closeChatsOverlay();
@@ -544,7 +575,7 @@ async function enter(agentId, chatId = null) {
   headEdit.hidden = false;
   body.replaceChildren(messagesHost, form);
   promptBox.placeholder = `Message ${agent.name}…`;
-  promptBox.value = '';
+  promptBox.value = store.draft(id);
   resize();
   const running = live.get(open.chatId);
   if (running) {
@@ -568,7 +599,11 @@ async function enter(agentId, chatId = null) {
   toBottom();
   updateSend();
   drawSidebar();
-  promptBox.focus();
+  // An ask that waited while the person was elsewhere: the focus goes to
+  // its Don't allow, as when an ask comes, when the box is empty.
+  const waiting = running?.ask ? running.msg.askBox.querySelector('.ag-ask') : null;
+  if (waiting && !promptBox.value) waiting._no.focus({ preventScroll: true });
+  else promptBox.focus();
 }
 
 // ── The sidebar ────────────────────────────────────────────────────────
@@ -653,45 +688,64 @@ function drawSidebar() {
   const list = el('div', 'ag-side-list');
   list.setAttribute('role', 'list');
   list.setAttribute('aria-labelledby', 'ag-side-title');
-  for (const agent of agents) {
-    const item = el('div', 'ag-side-agent' + ((editor ? editor.agentId : open?.agentId) === agent.id ? ' current' : ''));
+  agents.forEach((agent, n) => {
+    const shown = expanded.has(agent.id);
+    const runs = [...live.values()].filter((e) => e.agentId === agent.id);
+    const onScreen = open?.agentId === agent.id && !editor;
+    // An agent's chats are under it, as AI Chat's own are in their list:
+    // its row only shows or hides them, and never changes the chat on
+    // screen. Hidden, it still shows that one of them is working.
+    const item = el('div', 'ag-side-agent' + ((editor ? editor.agentId : open?.agentId) === agent.id ? ' current' : '') + (!shown && runs.length ? ' generating' : ''));
     item.setAttribute('role', 'listitem');
     const row = button('ag-side-row', '', () => {
-      // A click on an agent opens a new chat with it, and shows its chats.
-      if (open?.agentId === agent.id && !editor && expanded.has(agent.id) && !messagesHost.querySelector('.message')) {
-        expanded.delete(agent.id);
-        drawSidebar();
-        return;
-      }
-      enter(agent.id);
-    }, { title: `New chat with ${agent.name}` });
-    row.setAttribute('aria-expanded', String(expanded.has(agent.id)));
+      if (expanded.has(agent.id)) expanded.delete(agent.id);
+      else expanded.add(agent.id);
+      drawSidebar();
+      section.querySelector(`.ag-side-row[data-n="${n}"]`)?.focus();
+    }, { title: `${shown ? 'Hide' : 'Show'} the chats with ${agent.name}` });
+    row.dataset.n = String(n);
+    row.setAttribute('aria-expanded', String(shown));
+    row.setAttribute('aria-controls', `ag-chats-${n}`);
     row.append(picture(agent.picture, 20), el('span', 'ag-side-name', agent.name));
     item.append(row, dots(`Options for ${agent.name}`, () => [
-      ['New chat', () => enter(agent.id)],
+      [WORDS.newChat, () => enter(agent.id)],
       [WORDS.editAgent, () => openEditor(agent)],
       ['Share', () => shareAgent(agent)],
       ['Delete agent', () => confirmDelete(agent), true]
     ]));
     list.appendChild(item);
-    if (expanded.has(agent.id) && agent.chats.length) {
-      const chats = el('div', 'ag-side-chats');
-      chats.setAttribute('role', 'list');
-      for (const chat of agent.chats.slice(0, 30)) {
-        const line = el('div', 'ag-side-chat' + (open?.chatId === chat.id ? ' active' : '') + (live.has(chat.id) ? ' generating' : ''));
-        line.setAttribute('role', 'listitem');
-        const go = button('ag-side-chat-row', '', () => enter(agent.id, chat.id));
-        go.append(el('span', 'ag-side-chat-title', chat.title || 'Untitled'), el('span', 'ag-side-chat-time', ago(chat.at)));
-        line.append(go, dots(`Options for the chat ${chat.title || 'Untitled'}`, () => [
-          ['Rename', () => renameChat(agent, chat)],
-          [WORDS.fromChat, () => draftFrom(chat.id, agent.id)],
-          ['Delete', () => confirmDeleteChat(agent, chat), true]
-        ]));
-        chats.appendChild(line);
-      }
-      list.appendChild(chats);
+    if (!shown) return;
+    const chats = el('div', 'ag-side-chats');
+    chats.id = `ag-chats-${n}`;
+    chats.setAttribute('role', 'list');
+    chats.setAttribute('aria-label', `Chats with ${agent.name}`);
+    // New chat first, as AI Chat's own + is: it is on screen while the chat
+    // shown is this agent's and not sent yet.
+    const kept = sideChats(agent.chats, runs.map((e) => ({ id: e.chatId, title: e.title, at: e.at })));
+    const isNew = onScreen && !kept.some((c) => c.id === open.chatId);
+    const start = el('div', 'ag-side-chat ag-side-new' + (isNew ? ' active' : ''));
+    start.setAttribute('role', 'listitem');
+    const begin = button('ag-side-chat-row', '', () => enter(agent.id), { label: `New chat with ${agent.name}` });
+    begin.append(icon('plus', 14), el('span', 'ag-side-chat-title', WORDS.newChat));
+    start.appendChild(begin);
+    chats.appendChild(start);
+    for (const chat of kept.slice(0, 30)) {
+      const run = live.get(chat.id);
+      const line = el('div', 'ag-side-chat' + (onScreen && open.chatId === chat.id ? ' active' : '') + (run ? ' generating' : '') + (run?.ask ? ' asking' : ''));
+      line.setAttribute('role', 'listitem');
+      const go = button('ag-side-chat-row', '', () => enter(agent.id, chat.id));
+      // Working: the dot after its name, as AI Chat's own chats have. An
+      // ask waiting in it says so in place of its time.
+      go.append(el('span', 'ag-side-chat-title', chat.title || 'Untitled'), el('span', 'ag-side-chat-time', run?.ask ? WORDS.waiting : ago(chat.at)));
+      line.append(go, dots(`Options for the chat ${chat.title || 'Untitled'}`, () => [
+        ['Rename', () => renameChat(agent, chat)],
+        [WORDS.fromChat, () => draftFrom(chat.id, agent.id)],
+        ['Delete', () => confirmDeleteChat(agent, chat), true]
+      ]));
+      chats.appendChild(line);
     }
-  }
+    list.appendChild(chats);
+  });
   section.appendChild(list);
   if (!agents.length) section.appendChild(el('div', 'ag-side-empty', WORDS.empty));
   section.appendChild(button('ag-side-link', WORDS.addInvite, () => addFromInvite()));
@@ -709,9 +763,12 @@ async function refresh() {
   if (Array.isArray(got.icons)) icons = got.icons;
   if (got.limits) limits = got.limits;
   // The agent on screen went: back to AI Chat's own chat. Its chat went
-  // (Clear memory, or deleted in another tab): a new chat with it.
+  // (Clear memory, or deleted in another tab): a new chat with it. A chat
+  // PeerSky never listed (not sent yet, or refused) stays as it is.
   if (open && !agentOf(open.agentId)) leave();
-  else if (open && !editor && !live.has(open.chatId) && messagesHost.querySelector('.message') && !agentOf(open.agentId).chats.some((c) => c.id === open.chatId)) enter(open.agentId);
+  else if (open && !editor && !live.has(open.chatId) && known.has(open.chatId) && !agentOf(open.agentId).chats.some((c) => c.id === open.chatId)) enter(open.agentId);
+  for (const agent of agents) for (const chat of agent.chats) known.add(chat.id);
+  for (const id of fresh.keys()) if (!agentOf(id)) fresh.delete(id);
   drawSidebar();
 }
 
@@ -763,6 +820,10 @@ function confirmBox(title, textBody, yesLabel, run) {
 function confirmDelete(agent) {
   confirmBox(WORDS.remove, agent.name, 'Delete', async () => {
     await api.remove(agent.id);
+    // The drafts of its chats go with them.
+    for (const chat of agent.chats) store.setDraft(chat.id, '');
+    if (fresh.has(agent.id)) store.setDraft(fresh.get(agent.id), '');
+    fresh.delete(agent.id);
     if (open?.agentId === agent.id) leave();
     await refresh();
   });
@@ -771,6 +832,7 @@ function confirmDelete(agent) {
 function confirmDeleteChat(agent, chat) {
   confirmBox('Delete this chat?', chat.title || 'Untitled', 'Delete', async () => {
     await api.removeChat(agent.id, chat.id);
+    store.setDraft(chat.id, '');
     live.delete(chat.id);
     if (open?.chatId === chat.id) await enter(agent.id);
     await refresh();
@@ -936,7 +998,6 @@ function check(labelText, checked, onChange, type = 'checkbox', name = '') {
 
 function openEditor(agent, { draft = null, busy = '', note = '' } = {}) {
   if (closed) return;
-  if (open) denyAsk(open.chatId);
   const existing = agent && agentOf(agent.id) ? agent : null;
   const state = JSON.parse(JSON.stringify(existing || draft || blankAgent()));
   state.knows = Array.isArray(state.knows) ? state.knows : [];
@@ -1349,11 +1410,16 @@ function init() {
   // another tab may have changed it.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
   setInterval(() => { if (document.visibilityState === 'visible' && section?.querySelector('.ag-side-chat-time')) drawSidebar(); }, 60000);
-  refresh().then(() => {
-    // A reload keeps the agent chat that was on screen.
+  refresh().then(async () => {
+    // A reload keeps the agent chat that was on screen, with its draft: a
+    // new one not sent yet comes back as that agent's new chat.
     try {
       const kept = JSON.parse(sessionStorage.getItem('ai-chat-agent-open') || 'null');
-      if (kept && agentOf(kept.agentId)) enter(kept.agentId, agentOf(kept.agentId).chats.some((c) => c.id === kept.chatId) ? kept.chatId : null);
+      if (!kept || !agentOf(kept.agentId)) return;
+      const listed = agentOf(kept.agentId).chats.some((c) => c.id === kept.chatId);
+      if (!listed && /^[a-z0-9][a-z0-9-]{0,63}$/.test(String(kept.chatId))) fresh.set(kept.agentId, kept.chatId);
+      await Promise.race([store.opened, new Promise((resolve) => setTimeout(resolve, 3000))]);
+      if (!open) enter(kept.agentId, listed ? kept.chatId : null);
     } catch {}
   });
 }

@@ -32,6 +32,10 @@ export function createStore (api = null) {
   // Chats deleted since: nothing more is kept for them, a draft left in the
   // box as the chat goes included.
   const gone = new Set()
+  // Settled once the first open() has read what is kept, for a part of the
+  // page that needs the drafts and did not ask for them (agents-ui.js).
+  let wasOpened
+  const opened = new Promise((resolve) => { wasOpened = resolve })
   const call = (name, ...args) => {
     if (!api || typeof api[name] !== 'function') return Promise.resolve(null)
     try {
@@ -46,11 +50,18 @@ export function createStore (api = null) {
     async open () {
       const got = await call('open')
       // Not asked, or no answer: what was read before stays.
-      if (!got) return state
-      state = clean(got)
-      // Read again when asked: a chat may have gone meanwhile (Clear memory).
-      chats.clear()
+      if (got) {
+        state = clean(got)
+        // Read again when asked: a chat may have gone meanwhile (Clear memory).
+        chats.clear()
+      }
+      wasOpened()
       return state
+    },
+
+    /** Settles once what is kept was first read. */
+    get opened () {
+      return opened
     },
 
     /** The chat shown last, or null. */
