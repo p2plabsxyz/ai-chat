@@ -35,6 +35,9 @@ export const WORDS = Object.freeze({
   badInvite: 'This is not an agent invite.',
   cutInvite: 'This invite is cut or too long.',
   forget: 'Forget what this agent remembers?',
+  aboutMe: 'Use what PeerSky remembers about me',
+  aboutMeHint: 'What you said in other chats and on your other devices. What you tell this agent is remembered there too.',
+  inviteMemory: 'It does not use what PeerSky remembers about you until you turn that on.',
   remove: 'Delete this agent, its chats and what it remembers?',
   incognito: 'Agents are not kept in an incognito window.',
   newChat: 'New chat',
@@ -119,6 +122,7 @@ export function stepLine (step) {
   switch (s.kind) {
     case 'search': {
       const query = short(s.query, 48)
+      wants = `Wants to search for ${query}`
       doing = `Searching for ${query}`
       did = `Searched for ${query}`
       failed = `Could not search for ${query}`
@@ -207,11 +211,26 @@ export function askWords (ask) {
     out.title = 'Read this page?'
     out.detail = 'The address did not come from you or from a page it read.'
     out.address = typeof p.url === 'string' ? p.url : ''
+  } else if (p.kind === 'search') {
+    // Words it has only from memory would go to the search site.
+    const words = (Array.isArray(p.remembered) ? p.remembered : []).map((w) => short(w, 40)).filter(Boolean).slice(0, 8)
+    out.title = 'Search the web for this?'
+    out.detail = words.length ? `It has these words from what PeerSky remembers about you: ${words.join(', ')}.` : 'Some words come from what PeerSky remembers about you.'
+    out.text = typeof p.query === 'string' ? p.query : ''
   } else {
     out.title = 'Allow this step?'
     out.text = JSON.stringify(p.args ?? p, null, 2).slice(0, 4000)
   }
   return out
+}
+
+/**
+ * "From what Studio remembers": the line above an answer that used what
+ * the person's other devices remember, as AI Chat says it. '' for none.
+ */
+export function memoryFromText (devices) {
+  const names = (Array.isArray(devices) ? devices : []).filter((n) => typeof n === 'string' && n.trim()).slice(0, 4).map((n) => short(n, 40))
+  return names.length ? `From what ${names.join(' and ')} remembers` : ''
 }
 
 /**
@@ -344,6 +363,7 @@ export function blankAgent () {
     ask: { writeNotes: 'ask' },
     model: { kind: 'auto' },
     memory: true,
+    aboutMe: true,
     starters: [],
     style: { kind: 'none', text: '' }
   }

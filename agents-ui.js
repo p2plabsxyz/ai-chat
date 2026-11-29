@@ -14,7 +14,7 @@ import { readFile } from './files.js';
 import { cleanName } from './attachments.js';
 import { store } from './store.js';
 import {
-  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, askWords, blankAgent, deniedNote, knowsLabel, linkOf, mayDo, mergeSteps, modelNote, newChatId,
+  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, askWords, blankAgent, deniedNote, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatId,
   saveProblem, short, sideChats, stepLine
 } from './agents.js';
 
@@ -277,6 +277,14 @@ function answerMessage(agent) {
   return msg;
 }
 
+// "From what Studio remembers", above an answer that used another
+// device's memory, as AI Chat shows it.
+function memoryNote(msg, devices) {
+  msg.el.querySelector('.memory-note')?.remove();
+  const text = memoryFromText(devices);
+  if (text) msg.role.after(el('div', 'web-note memory-note', text));
+}
+
 // A kept answer, drawn from the chat's record.
 function keptAnswer(agent, record, { pending = false, running = false } = {}) {
   const msg = answerMessage(agent);
@@ -284,6 +292,7 @@ function keptAnswer(agent, record, { pending = false, running = false } = {}) {
   msg.model = route?.model || '';
   msg.route = route;
   msg.setRole();
+  memoryNote(msg, record.memoryFrom);
   msg.setSteps(Array.isArray(record.steps) ? record.steps : []);
   msg.setText(typeof record.content === 'string' ? record.content : '');
   if (record.limit) msg.setNote(`It stopped after ${record.limit} steps.`);
@@ -453,6 +462,7 @@ function onEvent(entry, event) {
     msg.route = cleanRoute(event.route);
     msg.setRole();
   }
+  if (event.memory) memoryNote(msg, event.memory.devices);
   // A wait for room before it starts, or a device gone quiet part way
   // ("Studio is not answering. Still trying."), in AI Chat's own words.
   if ('waiting' in event) msg.setStatus(event.waiting ? waitText(event.waiting, { model: msg.model }) : entry.words ? '' : 'Thinking…');
@@ -939,7 +949,7 @@ function addFromInvite() {
       const instr = el('pre', 'ag-ask-text', a.instructions || '(No instructions)');
       instr.tabIndex = 0;
       instr.setAttribute('aria-label', 'Its instructions');
-      shown.replaceChildren(who, el('div', 'ag-label', 'Instructions'), instr, can, el('p', 'ag-invite-ask', WORDS.willAsk));
+      shown.replaceChildren(who, el('div', 'ag-label', 'Instructions'), instr, can, el('p', 'ag-invite-ask', WORDS.willAsk), el('p', 'ag-invite-ask', WORDS.inviteMemory));
     };
     text.addEventListener('input', read);
     row.append(button('btn-cancel', 'Cancel', close), add);
@@ -1289,8 +1299,15 @@ function openEditor(agent, { draft = null, busy = '', note = '' } = {}) {
 
   // Memory.
   const memory = group('Memory');
-  const remember = check('Remember past chats with this agent', state.memory !== false, (on) => { state.memory = on; });
-  memory.appendChild(remember.label);
+  const remember = check('Remember past chats with this agent', state.memory !== false, (on) => {
+    state.memory = on;
+    // Memory off turns the person's memory off for it too.
+    if (!on) { state.aboutMe = false; aboutMe.input.checked = false; }
+    aboutMe.input.disabled = !on;
+  });
+  const aboutMe = check(WORDS.aboutMe, state.memory !== false && state.aboutMe !== false, (on) => { state.aboutMe = on; });
+  aboutMe.input.disabled = state.memory === false;
+  memory.append(remember.label, aboutMe.label, el('div', 'ag-hint ag-indent', WORDS.aboutMeHint));
   if (existing) {
     const row = el('div', 'ag-forget');
     const ask = () => {
