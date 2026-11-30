@@ -62,13 +62,14 @@ export function appsAsked (question) {
 }
 
 // A question about the person who asks: "what do you know about me?",
-// "what's my dog's name?", "where do I live?". Its words say little of what
+// "what's my dog's name?", "the name of my dog?", "where does my sister
+// live?", "where do I live?". Its words say little of what
 // it is about ("know", "name"), so the words-in-common rule found nothing,
 // and the model said it knew nothing about the person a chat after being
 // told. As the AI mesh reads such a question to keep it off the web
 // (asksAboutSelf): "what is my IP address?" is not one.
 const SELF_THINGS = "name|nickname|age|birthday|job|work|profession|address|home ?town|city|country|favou?rite [\\p{L}-]+(?: [\\p{L}-]+)?|allerg(?:y|ies)|hobb(?:y|ies)|pets?|dogs?|cats?|wife|husband|partner|girlfriend|boyfriend|kids?|children|son|daughter|mother|father|mom|mum|dad|brother|sister|friend"
-const ABOUT_ME = new RegExp("(?<![\\p{L}\\p{N}])(?:about (?:me|myself)|who am i|(?:do|did|can|could|would) you (?:still |even |really )?(?:know|remember|recall) (?:me(?![\\p{L}\\p{N}])|who i am|my (?:" + SELF_THINGS + ")|where i (?:live|work|study|am from)|what i (?:like|love|do for|am allergic to|told you|said about myself))|what(?:'s| is| are| was| were)? my (?:own |full |first |last |middle |real |best )?(?:" + SELF_THINGS + ")(?:'s? (?:" + SELF_THINGS + "))?|who(?:'s| is| are) my (?:" + SELF_THINGS + ")|when(?:'s| is| was) my (?:birthday|anniversary)|where (?:do|did) i (?:live|work|study|come from|grow up)|where am i from|what am i (?:allergic to|called|named)|what do i (?:do for (?:a living|work)|like|love|prefer|hate|dislike)|how old am i)(?![\\p{L}\\p{N}])", 'iu')
+const ABOUT_ME = new RegExp("(?<![\\p{L}\\p{N}])(?:about (?:me|myself)|who am i|(?:do|did|can|could|would) you (?:still |even |really )?(?:know|remember|recall) (?:me(?![\\p{L}\\p{N}])|who i am|my (?:" + SELF_THINGS + ")|the (?:name|nickname|age|birthday|job)s? of my (?:" + SELF_THINGS + ")|where i (?:live|work|study|am from)|what i (?:like|love|do for|am allergic to|told you|said about myself))|what(?:'s| is| are| was| were)? my (?:own |full |first |last |middle |real |best )?(?:" + SELF_THINGS + ")(?:'s? (?:" + SELF_THINGS + "))?|who(?:'s| is| are) my (?:" + SELF_THINGS + ")|when(?:'s| is| was) my (?:birthday|anniversary)|(?:what|which)(?:'s| is| are| was| were)? the (?:name|nickname|age|birthday|job)s? of my (?:" + SELF_THINGS + ")|(?:where|(?:what|which) (?:city|town|country)) (?:does|did|do) my (?:" + SELF_THINGS + ")(?: [\\p{L}-]+)? (?:live|work|study|come from|grow up)|how old (?:is|are|was) my (?:" + SELF_THINGS + ")|when(?:'s| is| was) my (?:" + SELF_THINGS + ")'s? (?:birthday|anniversary)|where (?:do|did) i (?:live|work|study|come from|grow up)|where am i from|what am i (?:allergic to|called|named)|what do i (?:do for (?:a living|work)|like|love|prefer|hate|dislike)|how old am i)(?![\\p{L}\\p{N}])", 'iu')
 
 /** Whether a question is about the person who asks it ("what do you know about me?"). */
 export function asksAboutMe (question) {
