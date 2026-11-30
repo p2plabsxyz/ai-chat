@@ -267,7 +267,7 @@ function answerMessage(agent) {
       bubble.textContent = '⚠️ ' + text;
       msg.text = text;
       if (/Settings/.test(text)) {
-        const a = el('a', 'msg-settings-link', 'Open AI/LLM settings');
+        const a = el('a', 'msg-settings-link', 'Open Settings > AI / LLMs');
         a.href = 'peersky://settings/llm';
         a.target = '_blank';
         a.rel = 'noopener';

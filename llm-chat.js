@@ -3201,7 +3201,7 @@ function addSettingsLink(msgEl) {
   const a = document.createElement('a');
   a.className = 'msg-settings-link';
   a.href = 'peersky://settings/llm';
-  a.textContent = 'Open AI/LLM settings';
+  a.textContent = 'Open ' + SETTINGS_WORDS;
   msgEl.querySelector('.msg-bubble').after(a);
 }
 
