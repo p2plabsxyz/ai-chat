@@ -141,9 +141,12 @@ export function trustLine ({ builtin = true, publicMesh = false, incognito = fal
 // from): a small model named big tech maps when asked for directions. Told
 // only to "pick private, open ones", Qwen3.5 0.8B still named them in 4 of
 // 20 answers; with these words, in none of 20 typed and 16 spoken. Told to
-// use PeerSky's apps "where they fit", it used Hyperdrive for maps.
+// use PeerSky's apps "where they fit", it used Hyperdrive for maps. The
+// example names no place: with "the station" in it, Qwen3.5 4B told 2 of 20
+// people asking where the Eiffel Tower or Big Ben is to "search for the
+// station in DuckDuckGo Maps"; with "it", none of 20.
 export const SERVICES =
-  'For maps, places and directions, always point to DuckDuckGo Maps, for example: "Search for the station in DuckDuckGo Maps." For search, DuckDuckGo. ' +
+  'For maps, places and directions, always point to DuckDuckGo Maps, for example: "Search for it in DuckDuckGo Maps." For search, DuckDuckGo. ' +
   'Never name maps, search, chat or file services from big tech companies, not even as an example. ' +
   'For notes, chat, sharing files or music, point to PeerSky\'s own apps: P2PMD, PeerChat, Hyperdrive and PeerTunes.'
 
