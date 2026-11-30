@@ -313,9 +313,11 @@ export function budgetFor ({ contextTokens = 8192, usedTokens = 0, remote = fals
  * @param {object} o
  * @param {number} o.last The question being asked, which always goes.
  * @param {number} o.usedTokens The system message and what PeerSky adds.
+ * @param {number} o.answerTokens An answer longer than most (a site's)
+ *   takes its extra room from the chat.
  */
-export function firstKept (chat, { last = chat.length - 1, contextTokens = 8192, usedTokens = 0 } = {}) {
-  const room = budgetFor({ contextTokens, usedTokens }).tokens
+export function firstKept (chat, { last = chat.length - 1, contextTokens = 8192, usedTokens = 0, answerTokens = 0 } = {}) {
+  const room = budgetFor({ contextTokens, usedTokens: usedTokens + Math.max(0, answerTokens - 2048) }).tokens
   let from = Math.max(0, last)
   let used = 0
   for (let i = chat.length - 1; i >= 0; i--) {

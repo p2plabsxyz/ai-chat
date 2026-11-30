@@ -23,6 +23,8 @@ import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
 import { isAiOff } from './ai-off.js';
+import { SITE_MAX_TOKENS, SITE_RULES, asksForSite } from './site.js';
+import { showSite } from './site-card.js';
 import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
 import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initFolder, offerFolder, openFolderStream, showFolder, usedFolder } from './folder-ui.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
@@ -321,6 +323,17 @@ async function showKeptMap(msgEl, value) {
   if (!map || !showMap(msgEl, map)) showMap(msgEl, { ...rec, failed: 'gone' });
 }
 
+// The card for a site in an answer (site-card.js), with the links it was
+// published to, which the chat keeps.
+function showSiteOf(msgEl, answer, saved = null) {
+  showSite(msgEl, answer, saved, {
+    copy: copyText,
+    openSite: typeof window._llmBridge?.openSite === 'function' ? (site) => window._llmBridge.openSite(site) : null,
+    // Shown, it is in the chat on screen.
+    onSaved: () => { if (msgEl.isConnected) saveMessages(); }
+  });
+}
+
 // The answer to an ask for a picture or audio that no model here can make,
 // with Settings > AI / LLMs as a link.
 function showNoGenerator(bubble, text = NO_GENERATOR) {
@@ -374,6 +387,8 @@ function messageRecord(m) {
   if (m._media) rec.media = m._media;
   if (m._stopped) rec.stopped = m._stopped;
   if (m._map) rec.map = m._map;
+  // The links its site was published to.
+  if (m._site) rec.site = m._site;
   // What the model did not see of its files, said under it.
   if (m._filesNote) rec.filesNote = m._filesNote;
   // The steps it took in the chat's folder.
@@ -1618,6 +1633,7 @@ function addMessage(role, content, save = true, route = null, attached = null, w
       drawFolderSteps(div, extra.steps);
       endFolder(div);
     }
+    if (content && !saved) showSiteOf(div, content, extra?.site);
   }
   messagesEl.appendChild(div);
   followDown();
@@ -1814,7 +1830,7 @@ async function shrunk(item, side) {
  */
 // chat: the answer's own chat's messages, as they were when it started:
 // the person may be in another chat by the time this runs.
-async function buildRequest(system, info, answerEl, search = false, chat = null, { lean = null } = {}) {
+async function buildRequest(system, info, answerEl, search = false, chat = null, { lean = null, answerTokens = 0 } = {}) {
   // An answer stopped before any words is not part of what the model reads.
   const all = (chat || [...messagesEl.querySelectorAll('.message')])
     .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !bubbleText(m.querySelector('.msg-bubble')).trim()));
@@ -1832,7 +1848,8 @@ async function buildRequest(system, info, answerEl, search = false, chat = null,
   const start = firstKept(all.map(m => ({ role: m.dataset.role, text: bubbleText(m.querySelector('.msg-bubble')) })), {
     last: firstFresh < 0 ? all.length - 1 : firstFresh,
     contextTokens: info?.contextTokens,
-    usedTokens: textTokens(system) + 8 + (search ? MIN_PAGES_TOKENS : 0)
+    usedTokens: textTokens(system) + 8 + (search ? MIN_PAGES_TOKENS : 0),
+    answerTokens
   });
   let request = null;
   for (const text of lean && lean !== system ? [system, lean] : [system]) {
@@ -2573,9 +2590,12 @@ async function runInference() {
         }
       }
     }
-    const systemWith = (memory) => SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + memory + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : '');
+    // An ask for a site: how to write one, which AI Chat then shows (site.js).
+    // In a folder the model writes the site's files there itself.
+    const site = !made && !spoken && !folder && asksForSite(question) ? '\n\n' + SITE_RULES : '';
+    const systemWith = (memory) => SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + site + memory + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : '');
     // Without the memory, for a question whose files need its room.
-    const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, linked ? true : webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null });
+    const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, linked ? true : webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null, answerTokens: site ? SITE_MAX_TOKENS : 0 });
     if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     // A model that reads no pictures gets none: it reads the rest.
     if (request?.noVision?.size && !fromMemory) setDoing(stepFor(question, sent.filter(f => f.kind !== 'image')));
@@ -2591,6 +2611,7 @@ async function runInference() {
         args.files = true;
       }
       if (spoken) args.maxTokens = VOICE_MAX_TOKENS;
+      if (site) args.maxTokens = SITE_MAX_TOKENS;
       if (fromMemory) args.docs = false;
       // Files, pictures and what memory keeps stay on the person's own
       // devices: PeerSky never sends such a question to the public mesh.
@@ -2798,6 +2819,8 @@ async function runInference() {
       // rather than leave an empty bubble.
       setBubble(bubble, '✕ No answer');
     }
+    // A site in it shows under it, once it is all there.
+    if (answer.trim() && me.reason !== 'restart' && !controller.signal.aborted && !repeated) showSiteOf(msgEl, answer);
     // With Automatic, the model that answered, which the route names. The
     // sources go with it, as a list after the answer.
     if (answer.trim() && me.reason !== 'restart') {
