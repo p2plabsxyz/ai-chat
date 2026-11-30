@@ -494,6 +494,22 @@ function moveFiles(list, sid) {
   return list;
 }
 
+// The messages shown give way to others (shown: the ones that come, or
+// none). A picture or audio of one that leaves for good lets go of its
+// bytes; a chat kept on the shelf keeps them for when it comes back.
+function showMessages(shown = []) {
+  const kept = new Set(shown);
+  for (const entry of shelf.chats.values()) for (const m of entry.els || []) kept.add(m);
+  for (const m of messagesEl.querySelectorAll('.message')) if (!kept.has(m)) releaseMedia(m);
+  messagesEl.replaceChildren(...shown);
+}
+
+function releaseMedia(msgEl) {
+  if (!msgEl._mediaUrl) return;
+  URL.revokeObjectURL(msgEl._mediaUrl);
+  msgEl._mediaUrl = null;
+}
+
 // The chat now shown takes its things off the shelf. Messages that waited
 // for an answer while it was elsewhere get one now.
 function enterChat(sid) {
@@ -533,7 +549,7 @@ function startNewSession({ incognito: on = false } = {}) {
   setIncognito(on);
   currentSessionId = (on ? INCOGNITO : '') + genSessionId();
   if (!on) store.setCurrent(currentSessionId);
-  messagesEl.innerHTML = '';
+  showMessages();
   pending = carry ? moveFiles(carry.files, currentSessionId) : [];
   drawChips();
   showDraft(carry ? carry.draft : '');
@@ -715,13 +731,13 @@ async function loadSession(sessionId) {
   let fromMemory = false;
   const kept = shelf.peek(sessionId)?.els;
   if (kept) {
-    draw = () => messagesEl.replaceChildren(...kept);
+    draw = () => showMessages(kept);
   } else {
     const saved = await store.chat(sessionId);
     if (asked !== sessionAsked || sessionId === currentSessionId) return;
     if (saved.length) {
       draw = () => {
-        messagesEl.innerHTML = '';
+        showMessages();
         for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
       };
     } else {
@@ -732,7 +748,7 @@ async function loadSession(sessionId) {
       if (!entries?.length || asked !== sessionAsked || sessionId === currentSessionId) return;
       fromMemory = true;
       draw = () => {
-        messagesEl.innerHTML = '';
+        showMessages();
         for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); }
       };
     }
@@ -2144,6 +2160,7 @@ function saveAnswerTo(sessionId, msgEl, keptQuestions = false) {
 async function showMedia(msgEl, media, bytes = null) {
   msgEl._media = media;
   msgEl.querySelector('.msg-media')?.remove();
+  releaseMedia(msgEl);
   const box = document.createElement('div');
   box.className = 'msg-media';
   msgEl.querySelector('.msg-bubble').after(box);
@@ -2155,6 +2172,7 @@ async function showMedia(msgEl, media, bytes = null) {
     return;
   }
   const url = URL.createObjectURL(blob);
+  msgEl._mediaUrl = url;
   if (media.kind === 'image') {
     const img = document.createElement('img');
     img.className = 'msg-picture';
