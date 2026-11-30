@@ -20,6 +20,7 @@ import { aboutMeAnswer, answerModelIsSmall, appsAsked, asksAboutMe, asksRecent, 
 import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
+import { isAiOff } from './ai-off.js';
 import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
@@ -1057,6 +1058,20 @@ voiceBtn.addEventListener('click', () => {
   if (dictation) finishDictation();
   readingAloud?.stop();
   voiceMode.show();
+});
+// AI turned off: the microphone and the voice stop now. PeerSky ended what
+// they had open, and the page shows only its note (ai-off.js), with no End
+// button to press.
+document.addEventListener('peersky-ai-change', () => {
+  if (!isAiOff()) return;
+  voiceMode.close();
+  readingAloud?.stop();
+  if (dictation) {
+    dictation.done = true;
+    dictation.mic?.stop();
+    dictation = null;
+    setMicState(false);
+  }
 });
 
 // The ghost button: a chat that is not saved, and back. It shows only in a
