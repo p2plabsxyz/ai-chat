@@ -2,7 +2,7 @@ import { liveMarkdown, patchChildren, renderMarkdown, splitThink } from './markd
 import { createModelMenu } from './model-menu.js';
 import {
   MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES,
-  budgetFor, cleanAttached, cleanName, fileNoteLines, messageContent, nameList, pictureSide, planFiles, sizeText, textTokens, typeText, utf8Length
+  budgetFor, cleanAttached, cleanName, fileNoteLines, firstKept, messageContent, nameList, pictureSide, planFiles, sizeText, textTokens, typeText, utf8Length
 } from './attachments.js';
 import { FileProblem, problemLines, readFile, shrinkPicture, thumbOf } from './files.js';
 import { openFileView } from './file-view.js';
@@ -27,7 +27,7 @@ import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText
 import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initFolder, offerFolder, openFolderStream, showFolder, usedFolder } from './folder-ui.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
-  FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
+  FILES_WEB_RESERVE, MIN_PAGES_TOKENS, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
   stepText, webNote, webOn, webTitle, withSources
 } from './web.js';
 
@@ -1826,9 +1826,17 @@ async function buildRequest(system, info, answerEl, search = false, chat = null,
   // (lean: the system text without it), until they do. A long chat used to
   // keep every old message and leave out the picture just sent.
   const firstFresh = all.indexOf(fresh[0]);
+  // A long chat leaves out its oldest messages, files or not, as the phone
+  // does. With the globe on the pages get what is left, never less than a
+  // search's least (src/llm/search.js MIN_SOURCE_CHARS).
+  const start = firstKept(all.map(m => ({ role: m.dataset.role, text: bubbleText(m.querySelector('.msg-bubble')) })), {
+    last: firstFresh < 0 ? all.length - 1 : firstFresh,
+    contextTokens: info?.contextTokens,
+    usedTokens: textTokens(system) + 8 + (search ? MIN_PAGES_TOKENS : 0)
+  });
   let request = null;
   for (const text of lean && lean !== system ? [system, lean] : [system]) {
-    for (let skip = 0; skip <= Math.max(0, firstFresh); skip++) {
+    for (let skip = start; skip <= Math.max(start, firstFresh); skip++) {
       request = await requestFor(text, info, all.slice(skip), fresh, search);
       request.skipped = skip;
       request.lean = text !== system;

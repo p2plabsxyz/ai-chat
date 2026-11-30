@@ -304,6 +304,28 @@ export function budgetFor ({ contextTokens = 8192, usedTokens = 0, remote = fals
   return { tokens: Math.max(0, tokens), bytes: Math.max(0, bytes), parts: MAX_PARTS - 1, text: MAX_MESSAGE_TEXT }
 }
 
+/**
+ * Where a chat starts so its words fit beside the answer: the oldest
+ * messages are left out first, and it starts at a question. The question
+ * being asked always goes. A long chat sent whole was more than the model
+ * reads at once, and every question after it failed, however short.
+ * @param {Array<{ role: string, text: string }>} chat
+ * @param {object} o
+ * @param {number} o.last The question being asked, which always goes.
+ * @param {number} o.usedTokens The system message and what PeerSky adds.
+ */
+export function firstKept (chat, { last = chat.length - 1, contextTokens = 8192, usedTokens = 0 } = {}) {
+  const room = budgetFor({ contextTokens, usedTokens }).tokens
+  let from = Math.max(0, last)
+  let used = 0
+  for (let i = chat.length - 1; i >= 0; i--) {
+    used += textTokens(chat[i].text) + 8
+    if (used > room && i < last) break
+    if (chat[i].role === 'user' && i <= last) from = i
+  }
+  return from
+}
+
 // --- Long files: the parts that matter ---
 
 // A long file's start (title, abstract) is always read, up to this share of

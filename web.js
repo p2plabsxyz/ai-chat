@@ -16,6 +16,10 @@ export const WEB_RESERVE = { tokens: 3800, bytes: 16 * 1024 }
 // which needs a link more than pages: its pictures keep their size, and a
 // page's small print stays readable.
 export const FILES_WEB_RESERVE = { tokens: 1500, bytes: 8 * 1024 }
+// The least a search's pages take beside a long chat: PeerSky gives them
+// what the chat leaves, never under 1,500 characters (src/llm/search.js
+// MIN_SOURCE_CHARS).
+export const MIN_PAGES_TOKENS = 500
 const MAX_SOURCES = 12
 
 export function webOn (storage = globalThis.localStorage) {
