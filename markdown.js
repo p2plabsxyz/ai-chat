@@ -1149,7 +1149,8 @@ export function splitThink (text) {
 // at the very end are left out. Only the last paragraph is looked at, so it
 // costs little per frame. The finished answer is drawn as it is.
 const LIVE_TAIL = 8000;
-const LONE_MARKER = /^ {0,3}(?:#{1,6}|[-*+_=]{1,3}|\d{1,9}[.)]?|>|`{1,3}[\w-]*|~{1,3}[\w-]*|\|)?[ \t]*$/;
+// "~~gone" and "`code" are words already, not a fence's start.
+const LONE_MARKER = /^ {0,3}(?:#{1,6}|[-*+_=]{1,3}|\d{1,9}[.)]?|>|`{1,2}|`{3}[\w-]*|~{1,2}|~{3}[\w-]*|\|)?[ \t]*$/;
 const FENCE_LINE = /^ {0,3}(?:`{3,}|~{3,})/;
 
 function isWordChar(ch) {
