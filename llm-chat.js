@@ -2,9 +2,10 @@ import { liveMarkdown, patchChildren, renderMarkdown, splitThink } from './markd
 import { createModelMenu } from './model-menu.js';
 import {
   MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES,
-  budgetFor, cleanName, fileNoteLines, messageContent, nameList, pictureSide, planFiles, textTokens, utf8Length
+  budgetFor, cleanAttached, cleanName, fileNoteLines, messageContent, nameList, pictureSide, planFiles, sizeText, textTokens, typeText, utf8Length
 } from './attachments.js';
-import { FileProblem, problemLines, readFile, shrinkPicture } from './files.js';
+import { FileProblem, problemLines, readFile, shrinkPicture, thumbOf } from './files.js';
+import { openFileView } from './file-view.js';
 import { followList, phaseAfter, whenSent } from './queue.js';
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
@@ -348,8 +349,9 @@ function setWebNote(msgEl, reason) {
   note.textContent = text;
 }
 
-// A message as a chat keeps it: an answer keeps where it ran, a question the
-// names of its files (their contents stay in this tab only).
+// A message as a chat keeps it: an answer keeps where it ran, a question its
+// files' names, kinds and sizes, and its pictures' small copies (their
+// contents stay in this tab only).
 function messageRecord(m) {
   const bubble = m.querySelector('.msg-bubble');
   const rec = { role: m.dataset.role, content: bubbleText(bubble) };
@@ -363,7 +365,7 @@ function messageRecord(m) {
   if (m._route) rec.route = m._route;
   if (m._webNote) rec.web = m._webNote;
   if (m._memoryFrom) rec.memoryFrom = m._memoryFrom;
-  if (m._attached?.length) rec.files = m._attached.map(f => ({ name: f.name, kind: f.kind }));
+  if (m._attached?.length) rec.files = cleanAttached(m._attached);
   // A question memory does not have yet: it goes there with its answer.
   if (m._unkept) rec.unkept = true;
   // A picture or audio file it carries (kept in media.js, on this computer),
@@ -1390,7 +1392,7 @@ function addFiles(list, folders = []) {
   if (!pending.some(f => f.status === 'reading')) problems = [];
   for (const name of folders) problems.push(new FileProblem(cleanName(name), 'folder'));
   for (const file of files) {
-    const entry = { id: ++fileSeq, name: cleanName(file.name), kind: 'file', status: 'reading', items: [], file, sid: currentSessionId };
+    const entry = { id: ++fileSeq, name: cleanName(file.name), kind: 'file', size: Number(file.size) || 0, status: 'reading', items: [], file, sid: currentSessionId };
     pending.push(entry);
     reading = reading.then(() => readEntry(entry)).catch(() => {});
   }
@@ -1414,12 +1416,13 @@ async function readEntry(entry) {
     // Whether the model reads pictures is known first.
     await modelInfoReady;
     const { kind, items } = await readFile(entry.file, { vision: visionSupported });
+    const thumb = kind === 'image' ? await thumbOf(items[0]).catch(() => '') : '';
     const list = filesFor(entry.sid);
     if (!list.includes(entry)) return;
     const text = items.reduce((n, i) => n + (i.text ? i.text.length : 0), 0);
     const pictures = items.reduce((n, i) => n + (i.dataUrl ? i.dataUrl.length : 0), 0);
     if (heldText(list) + text > MAX_HELD_TEXT || heldPictures(list) + pictures > MAX_HELD_PICTURE_BYTES) throw new FileProblem(entry.name, 'full');
-    Object.assign(entry, { kind, items, status: 'ready', file: null });
+    Object.assign(entry, { kind, items, thumb, status: 'ready', file: null });
   } catch (err) {
     setFilesFor(entry.sid, filesFor(entry.sid).filter(f => f !== entry));
     if (entry.sid === currentSessionId) problems.push(err instanceof FileProblem ? err : new FileProblem(entry.name, 'unreadable'));
@@ -1434,28 +1437,50 @@ function reportProblems() {
   if (problems.length) say(problemLines(problems, nameList).join('\n'), { long: true });
 }
 
-// A file as a small chip: its picture, or an icon for its kind.
+// A picture's small copy, or the picture itself while this tab has it.
+function previewOf(file) {
+  return file.thumb || (file.kind === 'image' && file.items?.[0]?.dataUrl) || '';
+}
+
+// A file as a small preview, a button that opens it bigger (file-view.js):
+// a picture as its small copy, another file as an icon for its kind with
+// its name, kind and size. onRemove: in the message box, a way to take it out.
 function fileChip(file, onRemove = null) {
   const chip = document.createElement('span');
-  chip.className = 'file-chip' + (file.status === 'reading' ? ' reading' : '');
-  chip.title = file.name;
-  const thumb = file.thumb || (file.kind === 'image' && file.items?.[0]?.dataUrl);
-  if (thumb && onRemove) {
+  const thumb = previewOf(file);
+  chip.className = 'file-preview' + (thumb ? ' picture' : '');
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'file-preview-open';
+  open.title = file.name;
+  open.setAttribute('aria-label', `Open ${file.name}`);
+  open.disabled = file.status === 'reading';
+  open.addEventListener('click', () => openFileView(file, open));
+  if (thumb) {
     const img = document.createElement('img');
     img.src = thumb;
     img.alt = '';
-    chip.appendChild(img);
+    open.appendChild(img);
   } else {
+    const type = document.createElement('span');
+    type.className = 'file-preview-type';
     const icon = document.createElement('span');
     icon.className = 'icon';
     const svg = file.kind === 'image' ? 'image' : file.kind === 'pdf' ? 'filetype-pdf' : 'file-text';
     icon.style.setProperty('--icon', `url(./assets/svg/${svg}.svg)`);
-    chip.appendChild(icon);
+    type.appendChild(icon);
+    const words = document.createElement('span');
+    words.className = 'file-preview-words';
+    const name = document.createElement('span');
+    name.className = 'file-preview-name';
+    name.textContent = file.name;
+    const meta = document.createElement('span');
+    meta.className = 'file-preview-meta';
+    meta.textContent = file.status === 'reading' ? 'Reading…' : [typeText(file.name, file.kind), sizeText(file.size)].filter(Boolean).join(' · ');
+    words.append(name, meta);
+    open.append(type, words);
   }
-  const name = document.createElement('span');
-  name.className = 'file-chip-name';
-  name.textContent = file.name;
-  chip.appendChild(name);
+  chip.appendChild(open);
   if (onRemove) {
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -1542,9 +1567,11 @@ async function send(given, { voice = false } = {}) {
     drawChips();
     showWelcome(false);
 
-    const attached = files.map(f => ({ name: f.name, kind: f.kind, thumb: f.kind === 'image' ? f.items[0]?.dataUrl : null }));
+    const attached = files.map(f => ({ name: f.name, kind: f.kind, size: f.size, thumb: f.thumb }));
     toBottom();
     const msgEl = addMessage('user', text, false, null, attached);
+    // What was read of each, for the bigger view while this tab is open.
+    msgEl._attached?.forEach((f, i) => { f.items = files[i].items; });
     msgEl._voice = voice === true;
     msgEl._files = files.flatMap(f => f.items);
     // Memory keeps it with its answer, once one comes (keepQuestions): a
@@ -1601,26 +1628,15 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   bubble.className = 'msg-bubble';
   if (content) setBubble(bubble, content, role === 'assistant');
 
-  // The files a question went with: pictures as they are, the rest by name.
+  // The files a question went with, each a small preview: pictures first.
   let filesEl = null;
-  const files = Array.isArray(attached) ? attached.filter(f => f && typeof f.name === 'string') : [];
+  const files = cleanAttached(attached);
   if (role === 'user' && files.length) {
-    div._attached = files.map(f => ({ name: cleanName(f.name), kind: typeof f.kind === 'string' ? f.kind : 'file' }));
+    div._attached = files;
     filesEl = document.createElement('div');
-    // Pictures first, then the other files by name.
     const pictures = files.filter(f => f.thumb);
     filesEl.className = 'msg-files' + (pictures.length > 3 ? ' many' : '');
-    for (const f of [...pictures, ...files.filter(f => !f.thumb)]) {
-      if (f.thumb) {
-        const img = document.createElement('img');
-        img.src = f.thumb;
-        img.alt = cleanName(f.name);
-        img.title = cleanName(f.name);
-        filesEl.appendChild(img);
-      } else {
-        filesEl.appendChild(fileChip({ name: cleanName(f.name), kind: f.kind }));
-      }
-    }
+    for (const f of [...pictures, ...files.filter(f => !f.thumb)]) filesEl.appendChild(fileChip(f));
   }
 
   const actions = document.createElement('div');

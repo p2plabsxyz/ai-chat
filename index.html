@@ -183,6 +183,31 @@
       }
       .file-chip .icon { width: 14px; height: 14px; color: var(--muted); }
       .file-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* A file attached in AI Chat as a small preview that opens it bigger:
+         a picture as itself, another file as an icon with its name, kind
+         and size. */
+      .file-preview {
+        position: relative; display: inline-flex; align-items: center; max-width: 260px; min-width: 0;
+        border-radius: 10px; border: 1px solid var(--border); background: var(--msg-other); color: var(--text);
+      }
+      .file-preview-open {
+        all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+        min-width: 0; padding: 5px 10px 5px 5px; border-radius: inherit;
+      }
+      .file-preview-open:disabled { cursor: default; }
+      .file-preview-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .file-preview-type {
+        display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+        width: 30px; height: 30px; border-radius: 7px;
+        background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent);
+      }
+      .file-preview-type .icon { width: 16px; height: 16px; }
+      .file-preview-words { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+      .file-preview-name { font-size: 0.78rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .file-preview-meta { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
+      .file-preview.picture { border: 0; background: none; }
+      .file-preview.picture .file-preview-open { padding: 0; }
+      .file-preview.picture img { display: block; border-radius: 10px; border: 1px solid var(--border); }
       .message.queued .msg-bubble { opacity: 0.72; outline: 1px dashed var(--border); outline-offset: 2px; }
       .msg-thinking { color: var(--muted); font-style: italic; }
       /* No words yet for a while: why, quietly, under Thinking. */
@@ -432,16 +457,20 @@
         transition: border-color 0.12s;
       }
       #composer:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); }
-      #attach-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px; max-height: 136px; overflow-y: auto; }
+      #attach-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 6px 0 2px; max-height: 148px; overflow-y: auto; }
       #attach-list[hidden] { display: none; }
-      #attach-list .file-chip { padding-right: 4px; background: var(--chat-bg); }
-      #attach-list .file-chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; flex-shrink: 0; }
-      .file-chip.reading { color: var(--muted); }
-      .file-chip.reading .file-chip-name::after { content: ' \00B7 reading'; }
+      #attach-list .file-preview { padding-right: 4px; background: var(--chat-bg); }
+      #attach-list .file-preview.picture { padding: 0; background: none; }
+      #attach-list .file-preview img { width: 52px; height: 52px; object-fit: cover; }
       .file-chip-remove {
         all: unset; cursor: pointer; flex-shrink: 0;
         display: inline-flex; align-items: center; justify-content: center;
         width: 18px; height: 18px; border-radius: 50%; color: var(--muted);
+      }
+      /* On a picture: a small round button on its corner. */
+      .file-preview.picture .file-chip-remove {
+        position: absolute; top: -6px; right: -6px;
+        background: var(--input-bg); border: 1px solid var(--border); color: var(--text);
       }
       .file-chip-remove:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
       .file-chip-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
@@ -516,6 +545,34 @@
       .btn-danger:hover { filter: brightness(1.1); }
 
       button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+      /* ── A file bigger, over the chat (file-view.js) ── */
+      .file-view {
+        margin: auto; padding: 0; border: 0; background: none; color: #fff; overflow: visible;
+        max-width: 94vw; max-height: 94vh;
+      }
+      .file-view[open] { display: flex; flex-direction: column; gap: 8px; }
+      .file-view::backdrop { background: rgba(0, 0, 0, 0.8); }
+      .file-view-bar { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .file-view-title { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; }
+      .file-view-name { font-size: 0.9rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .file-view-meta { font-size: 0.75rem; opacity: 0.75; }
+      .file-view-close { color: #fff; }
+      .file-view-close:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
+      .file-view-close .icon { width: 18px; height: 18px; }
+      .file-view-picture { display: block; max-width: 94vw; max-height: calc(94vh - 56px); object-fit: contain; border-radius: 8px; margin: 0 auto; }
+      .file-view-text, .file-view-pages {
+        width: min(760px, 94vw); max-height: calc(94vh - 56px); overflow: auto;
+        background: var(--chat-bg); color: var(--text); border-radius: 10px;
+      }
+      .file-view-text {
+        padding: 14px 16px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+        font: 0.8rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .file-view-text:focus-visible, .file-view-pages:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .file-view-pages { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+      .file-view-pages img { display: block; width: 100%; height: auto; border-radius: 6px; }
+      .file-view-note { font-size: 0.78rem; opacity: 0.8; text-align: center; }
 
       /* ── Chat header ── */
       #chat-header {

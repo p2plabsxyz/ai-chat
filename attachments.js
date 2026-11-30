@@ -607,6 +607,77 @@ export function messageContent (prompt, items = []) {
   return [{ type: 'text', text }, ...pictures.map((p) => ({ type: 'image_url', image_url: { url: p.dataUrl } }))]
 }
 
+// --- What the chat shows of a question's files, and keeps ---
+
+// A picture's small copy, made here and kept with the chat: this many
+// pixels on its longer side at most, and this long as a data URL.
+export const THUMB_SIDE = 320
+export const MAX_THUMB_CHARS = 64 * 1024
+// All the small copies one chat keeps. Past this, older pictures keep only
+// their name and size.
+export const MAX_CHAT_THUMB_CHARS = 2 * 1024 * 1024
+// What the bigger view shows of a file's text.
+export const MAX_VIEW_TEXT = 100 * 1000
+const THUMB_URL = /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/
+const KEPT_KINDS = new Set(['image', 'pdf', 'text', 'office', 'file'])
+
+/** "12 KB", "148 MB", "1.2 GB", '' for no size. */
+export function sizeText (bytes) {
+  const n = Number(bytes)
+  if (!(n > 0)) return ''
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`
+  if (n < 1024 ** 2) return `${Math.max(1, Math.round(n / 1024))} KB`
+  return `${Math.round(n / 1024 ** 2)} MB`
+}
+
+/** What a file is, in a word: its extension in capitals ("PDF", "DOCX"). */
+export function typeText (name, kind) {
+  const ext = extensionOf(name)
+  if (/^[a-z0-9]{1,5}$/.test(ext) && ext !== String(name || '').toLowerCase()) return ext.toUpperCase()
+  return kind === 'image' ? 'Picture' : kind === 'pdf' ? 'PDF' : 'File'
+}
+
+/**
+ * The files a question went with, as the chat shows and keeps them: name,
+ * kind, size, and a picture's small copy when it is one made here. Anything
+ * else is left out, so a kept chat can never point a picture elsewhere.
+ */
+export function cleanAttached (list) {
+  return (Array.isArray(list) ? list : []).flatMap((f) => {
+    if (!f || typeof f.name !== 'string') return []
+    const out = { name: cleanName(f.name), kind: KEPT_KINDS.has(f.kind) ? f.kind : 'file' }
+    if (Number.isSafeInteger(f.size) && f.size > 0) out.size = f.size
+    if (typeof f.thumb === 'string' && f.thumb.length <= MAX_THUMB_CHARS && THUMB_URL.test(f.thumb)) out.thumb = f.thumb
+    return [out]
+  })
+}
+
+/**
+ * A chat's messages with their pictures' small copies within `max` all
+ * together, the newest kept: older ones keep their name and size. The same
+ * list when all fit.
+ */
+export function withThumbsWithin (messages, max = MAX_CHAT_THUMB_CHARS) {
+  if (!Array.isArray(messages)) return messages
+  let used = 0
+  let out = messages
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const files = messages[i]?.files
+    if (!Array.isArray(files) || !files.some((f) => f?.thumb)) continue
+    const kept = files.map((f) => {
+      if (!f?.thumb) return f
+      used += f.thumb.length
+      if (used <= max) return f
+      const { thumb, ...rest } = f
+      return rest
+    })
+    if (kept.every((f, n) => f === files[n])) continue
+    if (out === messages) out = [...messages]
+    out[i] = { ...messages[i], files: kept }
+  }
+  return out
+}
+
 /**
  * Names in a short line: "a.pdf", "a.pdf and b.png", "a.pdf, b.png and 3 more".
  * @param {string[]} names

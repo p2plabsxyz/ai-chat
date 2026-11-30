@@ -9,6 +9,8 @@
 // window.aiChatStore nothing is kept, and an incognito window gets nothing
 // kept. No DOM here, so tests run it as it is (test/llm/ai-chat-store.test.js).
 
+import { withThumbsWithin } from './attachments.js'
+
 const EMPTY = () => ({ current: null, titles: {}, pinned: [], drafts: {} })
 
 function clean (state) {
@@ -123,10 +125,12 @@ export function createStore (api = null) {
       return chats.get(id)
     },
 
+    /** Saves a chat's messages, its pictures' small copies within their room. */
     saveChat (id, messages) {
       if (gone.has(id)) return Promise.resolve(null)
-      chats.set(id, messages)
-      return call('save', id, messages)
+      const kept = withThumbsWithin(messages)
+      chats.set(id, kept)
+      return call('save', id, kept)
     },
 
     /** A chat with its draft, name, pin and pictures. */

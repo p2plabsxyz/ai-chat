@@ -9,6 +9,7 @@
 // The circle follows how loud the person is while it listens, and how loud
 // the answer is while it speaks; it breathes slowly while it thinks.
 
+import { sizeText } from './attachments.js'
 import { callEnd } from './call-end.js'
 import { liveMarkdown, renderMarkdown } from './markdown.js'
 import { Mic, Player, RATE, SentenceFeed, speechLang } from './voice.js'
@@ -91,14 +92,6 @@ export function voiceSetupText (missing, message = '') {
   if (stt) return 'Voice mode needs a speech to text model on this computer. Get one in Settings > AI / LLMs, under Voice.'
   if (tts) return 'Voice mode needs a voice on this computer. Get one in Settings > AI / LLMs, under Voice.'
   return ''
-}
-
-/** "148 MB", "1.2 GB" */
-export function sizeText (bytes) {
-  const n = Number(bytes)
-  if (!(n > 0)) return ''
-  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`
-  return `${Math.max(1, Math.round(n / 1024 ** 2))} MB`
 }
 
 /**

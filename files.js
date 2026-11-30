@@ -3,7 +3,7 @@
 // is and what fits is decided in attachments.js; this part needs a browser.
 
 import {
-  MAX_FILE_TEXT, MAX_PIXELS, PICTURE_SIDE, cleanName, decodeText, extensionOf, fileKind, scaledSize
+  MAX_FILE_TEXT, MAX_PIXELS, MAX_THUMB_CHARS, PICTURE_SIDE, THUMB_SIDE, cleanName, decodeText, extensionOf, fileKind, scaledSize
 } from './attachments.js'
 import { officeText, OfficeError } from './office.js'
 
@@ -107,6 +107,20 @@ export async function shrinkPicture (item, side) {
   const image = await loadImage(item.dataUrl)
   const size = scaledSize(item.width, item.height, side)
   return { ...item, dataUrl: drawJpeg(image, size.width, size.height, 0.85), width: size.width, height: size.height }
+}
+
+/**
+ * A picture's small copy, for the chat to show and keep: a JPEG at most
+ * THUMB_SIDE on its longer side and MAX_THUMB_CHARS long, or ''.
+ */
+export async function thumbOf (item) {
+  const image = await loadImage(item.dataUrl)
+  const size = scaledSize(image.naturalWidth, image.naturalHeight, THUMB_SIDE)
+  for (const quality of [0.8, 0.6]) {
+    const url = drawJpeg(image, size.width, size.height, quality)
+    if (url.length <= MAX_THUMB_CHARS) return url
+  }
+  return ''
 }
 
 async function readText (file, name) {
