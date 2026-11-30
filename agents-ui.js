@@ -9,6 +9,7 @@
 // text (markdown.js builds nodes, never HTML).
 
 import { liveMarkdown, patchChildren, renderMarkdown } from './markdown.js';
+import { followList } from './queue.js';
 import { cleanRoute, routeLabel, waitText } from './route.js';
 import { readFile } from './files.js';
 import { cleanName } from './attachments.js';
@@ -128,7 +129,14 @@ sendIcon.alt = '';
 sendIcon.src = './assets/svg/arrow-up.svg';
 sendBtn.appendChild(sendIcon);
 composer.append(promptBox, sendBtn);
-form.appendChild(composer);
+const jumpBtn = button('jump-btn', '', null, { label: 'Jump to latest' });
+jumpBtn.hidden = true;
+jumpBtn.appendChild(icon('arrow-down', 16));
+form.append(jumpBtn, composer);
+// The list follows a run down only while the person is at its bottom, as
+// AI Chat's own chats do (queue.js followList): steps, words, the status
+// and an ask arriving never pull a person reading further up back down.
+const { down: followDown, toBottom } = followList(messagesHost, { jump: jumpBtn });
 
 promptBox.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
@@ -182,10 +190,6 @@ function remember() {
 }
 
 // ── Messages ───────────────────────────────────────────────────────────
-
-function toBottom(box = messagesHost) {
-  box.scrollTop = box.scrollHeight;
-}
 
 function userMessage(text) {
   const div = el('div', 'message msg-user');
@@ -422,7 +426,7 @@ async function send(given, { resume = false } = {}) {
       const step = await api.next(entry.stream);
       if (!step || step.done) break;
       onEvent(entry, step.value || {});
-      if (shownHere()) toBottom();
+      if (shownHere()) followDown();
     }
   } catch (err) {
     const text = errorText(err);

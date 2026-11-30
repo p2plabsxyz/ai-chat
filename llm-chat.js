@@ -5,7 +5,7 @@ import {
   budgetFor, cleanName, fileNoteLines, messageContent, nameList, pictureSide, planFiles, textTokens, utf8Length
 } from './attachments.js';
 import { FileProblem, problemLines, readFile, shrinkPicture } from './files.js';
-import { JUMP_AFTER, followAfterScroll, phaseAfter, scrollsUp, whenSent } from './queue.js';
+import { followList, phaseAfter, whenSent } from './queue.js';
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { Mic, Player, RATE, speechLang } from './voice.js';
@@ -457,58 +457,9 @@ function showDraft(text) {
 // The list follows new words down only while the person is at its bottom.
 // Scrolling up to read lets go of it (however little: the answer growing
 // under a small scroll must not pull the view back), and scrolling back to
-// the bottom, sending a message or Jump to latest takes hold again.
-let follow = true;
-let lastTop = 0;
-const jumpBtn = document.getElementById('jump-btn');
-
-function bottomGap() {
-  return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
-}
-
-function showJump() {
-  if (jumpBtn) jumpBtn.hidden = follow || bottomGap() < JUMP_AFTER;
-}
-
-function followDown() {
-  if (follow) messagesEl.scrollTop = messagesEl.scrollHeight;
-  else showJump();
-}
-
-function toBottom() {
-  follow = true;
-  messagesEl.scrollTop = messagesEl.scrollHeight;
-  showJump();
-}
-
-messagesEl.addEventListener('scroll', () => {
-  const top = messagesEl.scrollTop;
-  follow = followAfterScroll(follow, { top, lastTop, gap: bottomGap() });
-  lastTop = top;
-  showJump();
-}, { passive: true });
-jumpBtn?.addEventListener('click', toBottom);
-
-// A scroll up lets go as it starts, before the list has moved: the wheel,
-// a trackpad, the keys and a finger (queue.js scrollsUp).
-function letGo(input) {
-  if (follow && scrollsUp(input)) follow = false;
-}
-messagesEl.addEventListener('wheel', (e) => letGo({ type: 'wheel', deltaY: e.deltaY }), { passive: true });
-let touchY = null;
-messagesEl.addEventListener('touchstart', (e) => { touchY = e.touches[0]?.clientY ?? null; }, { passive: true });
-messagesEl.addEventListener('touchmove', (e) => {
-  const y = e.touches[0]?.clientY;
-  if (touchY !== null && typeof y === 'number') letGo({ type: 'touch', fromY: touchY, toY: y });
-  touchY = typeof y === 'number' ? y : touchY;
-}, { passive: true });
-// Keys scroll the list when nothing else has the focus, or the list does.
-document.addEventListener('keydown', (e) => {
-  const el = e.target;
-  if (el && el !== document.body && el !== document.documentElement && !messagesEl.contains(el)) return;
-  const typing = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''));
-  letGo({ type: 'key', key: e.key, shiftKey: e.shiftKey, typing });
-}, true);
+// the bottom, sending a message or Jump to latest takes hold again
+// (queue.js followList, as in agent chats).
+const { down: followDown, toBottom } = followList(messagesEl, { jump: document.getElementById('jump-btn') });
 
 // The chat shown now goes on the shelf: its files, its draft, and while
 // its answer is on its way or messages wait for one, its messages as they
@@ -1592,7 +1543,7 @@ async function send(given, { voice = false } = {}) {
     showWelcome(false);
 
     const attached = files.map(f => ({ name: f.name, kind: f.kind, thumb: f.kind === 'image' ? f.items[0]?.dataUrl : null }));
-    follow = true;
+    toBottom();
     const msgEl = addMessage('user', text, false, null, attached);
     msgEl._voice = voice === true;
     msgEl._files = files.flatMap(f => f.items);

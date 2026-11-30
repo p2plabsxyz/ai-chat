@@ -62,3 +62,58 @@ export function scrollsUp ({ type, deltaY = 0, key = '', shiftKey = false, typin
   if (type === 'touch') return toY - fromY > 2
   return false
 }
+
+/**
+ * A message list that follows new words down by the rules above: AI Chat's
+ * own chats and agent chats both use it, so they scroll alike.
+ * @param {HTMLElement} list The list that scrolls.
+ * @param {{ jump?: HTMLElement | null }} [options] jump: Jump to latest,
+ *   shown while the person reads further up and new words come below.
+ * @returns {{ down: () => void, toBottom: () => void }} down: after new
+ *   words, to the bottom only while it follows. toBottom: to the bottom,
+ *   following again (a chat opened, the person's own message, Jump to latest).
+ */
+export function followList (list, { jump = null } = {}) {
+  let follow = true
+  let lastTop = list.scrollTop
+  let touchY = null
+  const gap = () => list.scrollHeight - list.scrollTop - list.clientHeight
+  const showJump = () => { if (jump) jump.hidden = follow || gap() < JUMP_AFTER }
+  const letGo = (input) => { if (follow && scrollsUp(input)) follow = false }
+  const toBottom = () => {
+    follow = true
+    list.scrollTop = list.scrollHeight
+    showJump()
+  }
+  list.addEventListener('scroll', () => {
+    const top = list.scrollTop
+    follow = followAfterScroll(follow, { top, lastTop, gap: gap() })
+    lastTop = top
+    showJump()
+  }, { passive: true })
+  list.addEventListener('wheel', (e) => letGo({ type: 'wheel', deltaY: e.deltaY }), { passive: true })
+  list.addEventListener('touchstart', (e) => { touchY = e.touches[0]?.clientY ?? null }, { passive: true })
+  list.addEventListener('touchmove', (e) => {
+    const y = e.touches[0]?.clientY
+    if (touchY !== null && typeof y === 'number') letGo({ type: 'touch', fromY: touchY, toY: y })
+    touchY = typeof y === 'number' ? y : touchY
+  }, { passive: true })
+  // Keys scroll the list while it shows, when nothing else has the focus or
+  // the list does.
+  const doc = list.ownerDocument
+  doc.addEventListener('keydown', (e) => {
+    const el = e.target
+    if (!list.getClientRects().length) return
+    if (el && el !== doc.body && el !== doc.documentElement && !list.contains(el)) return
+    const typing = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''))
+    letGo({ type: 'key', key: e.key, shiftKey: e.shiftKey, typing })
+  }, true)
+  jump?.addEventListener('click', toBottom)
+  return {
+    down () {
+      if (follow) list.scrollTop = list.scrollHeight
+      else showJump()
+    },
+    toBottom
+  }
+}

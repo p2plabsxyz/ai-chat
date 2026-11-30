@@ -412,17 +412,18 @@
         border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
       }
       #composer-status[hidden] { display: none; }
-      /* Shown while the person reads further up and new words come below. */
-      #jump-btn {
+      /* Shown while the person reads further up and new words come below,
+         in AI Chat's own chats and agent chats. */
+      .jump-btn {
         position: absolute; left: 50%; top: -44px; transform: translateX(-50%); z-index: 2;
         width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer;
         display: inline-flex; align-items: center; justify-content: center;
         color: var(--text); background: var(--header-bg); border: 1px solid var(--border);
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
       }
-      #jump-btn[hidden] { display: none; }
-      #jump-btn:hover { background: var(--hover); }
-      #jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .jump-btn[hidden] { display: none; }
+      .jump-btn:hover { background: var(--hover); }
+      .jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       #settings-link { text-decoration: none; }
       #composer {
         display: flex; flex-direction: column; gap: 6px;
@@ -758,7 +759,7 @@
         </div>
         <div id="messages" aria-live="polite"></div>
         <form id="message-form" onsubmit="return false">
-          <button type="button" id="jump-btn" aria-label="Jump to latest" title="Jump to latest" hidden>
+          <button type="button" id="jump-btn" class="jump-btn" aria-label="Jump to latest" title="Jump to latest" hidden>
             <span class="icon" style="--icon: url(./assets/svg/arrow-down.svg); width: 16px; height: 16px"></span>
           </button>
           <div id="composer-status" role="status" aria-live="polite" hidden></div>
