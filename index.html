@@ -430,13 +430,13 @@
         display: flex; flex-direction: column; gap: 6px;
         padding: 0.6rem 1rem 0.75rem; background: var(--chat-bg); position: relative;
       }
-      #composer-status {
+      .composer-status {
         font-size: 0.78rem; line-height: 1.45; color: var(--text);
         padding: 6px 10px; border-radius: 8px; white-space: pre-line;
         background: color-mix(in srgb, var(--accent) 12%, var(--chat-bg));
         border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
       }
-      #composer-status[hidden] { display: none; }
+      .composer-status[hidden] { display: none; }
       /* Shown while the person reads further up and new words come below,
          in AI Chat's own chats and agent chats. */
       .jump-btn {
@@ -590,18 +590,18 @@
       #incognito-note[hidden] { display: none; }
       #incognito-btn[aria-pressed="true"],
       #web-btn[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-      #web-btn[hidden], #incognito-btn[hidden], #mic-btn[hidden], #voice-btn[hidden] { display: none; }
+      #web-btn[hidden], #incognito-btn[hidden], .mic-btn[hidden], #voice-btn[hidden] { display: none; }
       /* The microphone while it listens: a ring that follows how loud the
          person is, then a pulse while their words are written down. */
-      #mic-btn { position: relative; }
-      #mic-btn .mic-level {
+      .mic-btn { position: relative; }
+      .mic-btn .mic-level {
         position: absolute; inset: 3px; border-radius: 50%; pointer-events: none; opacity: 0;
         background: color-mix(in srgb, var(--accent) 30%, transparent);
         transform: scale(calc(0.7 + var(--level, 0) * 0.6)); transition: transform 0.08s linear, opacity 0.2s;
       }
-      #mic-btn[aria-pressed="true"] { color: var(--accent); }
-      #mic-btn[aria-pressed="true"] .mic-level { opacity: 1; }
-      #mic-btn.writing .icon { animation: gen-pulse 1.2s ease-in-out infinite; }
+      .mic-btn[aria-pressed="true"] { color: var(--accent); }
+      .mic-btn[aria-pressed="true"] .mic-level { opacity: 1; }
+      .mic-btn.writing .icon { animation: gen-pulse 1.2s ease-in-out infinite; }
 
       /* Voice mode: a calm view over the chat. */
       /* A wide window: the conversation keeps to a column a person can
@@ -700,8 +700,8 @@
       @media (prefers-reduced-motion: reduce) {
         .vm-orb { transform: none !important; animation: none !important; transition: opacity 0.4s; }
         .vm-orb { box-shadow: 0 0 calc(18px + var(--level, 0) * 30px) color-mix(in srgb, var(--accent) 35%, transparent); }
-        #mic-btn .mic-level { transform: none; transition: opacity 0.2s; }
-        #mic-btn.writing .icon { animation: none; }
+        .mic-btn .mic-level { transform: none; transition: opacity 0.2s; }
+        .mic-btn.writing .icon { animation: none; }
       }
 
       /* Pictures and audio made here, under their answer. */
@@ -819,7 +819,7 @@
           <button type="button" id="jump-btn" class="jump-btn" aria-label="Jump to latest" title="Jump to latest" hidden>
             <span class="icon" style="--icon: url(./assets/svg/arrow-down.svg); width: 16px; height: 16px"></span>
           </button>
-          <div id="composer-status" role="status" aria-live="polite" hidden></div>
+          <div id="composer-status" class="composer-status" role="status" aria-live="polite" hidden></div>
           <div id="composer">
             <div id="attach-list" aria-label="Attached files" hidden></div>
             <textarea id="promptBox" rows="1" placeholder="Search or chat&#x2026;" aria-label="Message"></textarea>
@@ -832,7 +832,7 @@
               </button>
               <div id="model-slot"></div>
               <span class="composer-spacer"></span>
-              <button type="button" id="mic-btn" class="icon-btn" aria-pressed="false" aria-label="Speak your message" title="Speak your message" hidden>
+              <button type="button" id="mic-btn" class="icon-btn mic-btn" aria-pressed="false" aria-label="Speak your message" title="Speak your message" hidden>
                 <span class="mic-level" aria-hidden="true"></span>
                 <span class="icon" style="--icon: url(./assets/svg/mic.svg); width: 17px; height: 17px"></span>
               </button>

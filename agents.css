@@ -3,7 +3,8 @@
    page's own colors (index.html), so it follows the theme, light or dark. */
 
 /* An agent's chat or the editor has the panel; AI Chat's own chat waits. */
-#agent-panel { display: none; flex: 1; flex-direction: column; min-width: 0; background: var(--chat-bg); }
+/* position: voice mode lies over it, as over AI Chat's own chat. */
+#agent-panel { display: none; flex: 1; flex-direction: column; min-width: 0; background: var(--chat-bg); position: relative; }
 #app.agent-mode #agent-panel { display: flex; }
 #agent-panel [hidden], .ag-modal [hidden] { display: none !important; }
 #app.agent-mode #chat-panel { display: none; }
@@ -40,8 +41,8 @@
 #ag-ctx-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: none), (pointer: coarse) {
   .ag-side-agent .history-item-dots, .ag-side-chat .history-item-dots { opacity: 1; padding: 8px 9px; }
-  /* Copy under an answer, which AI Chat shows on hover. */
-  .ag-answer .msg-actions { opacity: 1; pointer-events: auto; }
+  /* What is under a message, which AI Chat shows on hover. */
+  .ag-chat .msg-actions { opacity: 1; pointer-events: auto; }
 }
 .ag-side-chat-row { padding-left: 2.35rem; font-size: 0.8rem; gap: 0.4rem; }
 .ag-side-new .ag-side-chat-row { gap: 0.3rem; padding-left: calc(2.35rem - 14px - 0.3rem); }
@@ -147,7 +148,7 @@
 .ag-primary:focus-visible, .ag-ask-buttons button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ── The message box ── */
-.ag-form { position: relative; padding-block: 0.6rem 0.75rem; padding-inline: max(1rem, calc((100% - 960px) / 2)); }
+.ag-form { position: relative; display: flex; flex-direction: column; gap: 6px; padding-block: 0.6rem 0.75rem; padding-inline: max(1rem, calc((100% - 960px) / 2)); }
 .ag-composer {
   display: flex; align-items: flex-end; gap: 6px; padding: 8px; border-radius: 16px;
   border: 1px solid var(--border); background: var(--input-bg); transition: border-color 0.12s;

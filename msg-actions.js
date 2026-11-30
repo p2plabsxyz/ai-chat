@@ -1,0 +1,219 @@
+// What a message has under it, in AI Chat's own chats (llm-chat.js) and in
+// an agent's (agents-ui.js) alike: Copy, Edit and its box, Retry, and Read
+// aloud with the voice from Settings. Speaking a message into the box is
+// dictation.js.
+
+import { Player, speechLang } from './voice.js';
+
+// PeerSky's own words for a computer that cannot make pictures or speak
+// whatever models it has ("Making pictures needs macOS 26 or later. Update
+// macOS to use it."): AI Chat says them as they are.
+const CANNOT = /^(?:Making pictures needs macOS|Voice needs macOS|Pictures cannot be made on this kind of computer|Voice is not available on this kind of computer|This copy of PeerSky has no voice engine)[^\n]{0,120}$/;
+export function cannotText(why) {
+  return typeof why === 'string' && CANNOT.test(why) ? why : '';
+}
+
+// An error as the person reads it: without Electron's and JavaScript's
+// words before it.
+export function errorText(err) {
+  const msg = String(err?.message || err || 'Something went wrong')
+    .replace(/^Error invoking remote method '[^']*': /, '').replace(/^[A-Za-z]*Error: /, '');
+  // The engine's words come with llama.cpp's own log lines after them:
+  // said plainly, as P2PMD and PeerPad say it.
+  if (/^llama\.cpp stopped/.test(msg)) return 'The model stopped while it was writing.';
+  return msg;
+}
+
+// The voice: Settings' choice, on this computer. null in a PeerSky without it.
+export function voiceBridge() {
+  return window._llmBridge?.voice || null;
+}
+
+// A short line above a message box (el) that goes after a while.
+export function sayIn(el) {
+  let timer = 0;
+  return (text, { long = false } = {}) => {
+    clearTimeout(timer);
+    el.textContent = text || '';
+    el.hidden = !text;
+    if (text) timer = setTimeout(() => { el.hidden = true; }, long ? 14000 : 7000);
+  };
+}
+
+// An action under a message: the icon alone, named for screen readers.
+export function actionButton(src, label) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'msg-action-btn';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  const icon = document.createElement('span');
+  icon.className = 'icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.style.setProperty('--icon', `url(${src})`);
+  btn.appendChild(icon);
+  return btn;
+}
+
+export function copyText(text) {
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+  else fallbackCopy(text);
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+  document.body.appendChild(ta);
+  ta.focus(); ta.select();
+  try { document.execCommand('copy'); } catch {}
+  document.body.removeChild(ta);
+}
+
+/** Copy, which says so for a moment. text() gives the words when it is pressed. */
+export function copyButton(text) {
+  const btn = actionButton('./assets/svg/copy.svg', 'Copy');
+  btn.addEventListener('click', () => {
+    copyText(text());
+    btn.classList.add('done');
+    btn.title = 'Copied';
+    setTimeout(() => { btn.classList.remove('done'); btn.title = 'Copy'; }, 1200);
+  });
+  return btn;
+}
+
+/**
+ * Edit under a message, and the box it opens with Send and Cancel.
+ * text() gives the words to start from; send(words) is Send, with the box
+ * still open: it closes the box (close()) once it takes the words.
+ */
+export function editAction(text, send) {
+  const area = document.createElement('div');
+  area.className = 'msg-edit-area';
+  const box = document.createElement('textarea');
+  box.className = 'msg-edit-textarea';
+  box.setAttribute('aria-label', 'Edit message');
+  const buttons = document.createElement('div');
+  buttons.className = 'msg-edit-btns';
+  const sendBtn = document.createElement('button');
+  sendBtn.className = 'msg-edit-send';
+  sendBtn.textContent = 'Send';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.className = 'msg-edit-cancel';
+  cancelBtn.textContent = 'Cancel';
+  const close = () => area.classList.remove('open');
+  cancelBtn.addEventListener('click', close);
+  sendBtn.addEventListener('click', () => send(box.value.trim()));
+  buttons.append(sendBtn, cancelBtn);
+  area.append(box, buttons);
+  const button = actionButton('./assets/svg/edit.svg', 'Edit');
+  button.addEventListener('click', () => { box.value = text(); area.classList.add('open'); box.focus(); });
+  return { button, area, close };
+}
+
+/** Retry under an answer. */
+export function retryButton(run) {
+  const btn = actionButton('./assets/svg/arrow-repeat.svg', 'Retry');
+  btn.addEventListener('click', run);
+  return btn;
+}
+
+// Speech for text, a sentence at a time, played as it comes. Resolves when
+// it has all been played or was stopped; stop() stops it at once.
+export function speakText(text, { lang = speechLang(text), onLevel, player = null } = {}) {
+  const voice = voiceBridge();
+  const own = !player;
+  const out = player || new Player({ onLevel });
+  let id = null;
+  let stopped = false;
+  const finished = (async () => {
+    try {
+      ({ id } = await voice.speak({ text: text.slice(0, 20000), lang }));
+    } catch (err) {
+      // A voice that does not speak this language reads it in English.
+      if (lang === 'en' || stopped) throw err;
+      ({ id } = await voice.speak({ text: text.slice(0, 20000), lang: 'en' }));
+    }
+    for (;;) {
+      if (stopped) return;
+      const step = await voice.speakNext(id);
+      if (stopped || step.done) return;
+      out.enqueue(step.value.pcm, step.value.sampleRate);
+    }
+  })();
+  // Stopping ends the wait at once: a player stopped calls no onIdle.
+  let idle = null;
+  const played = finished.then(() => new Promise((resolve) => {
+    if (stopped || !out.playing) return resolve();
+    idle = resolve;
+    const prev = out.onIdle;
+    out.onIdle = () => { out.onIdle = prev; prev?.(); resolve(); };
+  }));
+  return {
+    played,
+    stop() {
+      stopped = true;
+      if (id) Promise.resolve(voice.speakStop(id)).catch(() => {});
+      if (own) out.close(); else out.stop();
+      idle?.();
+    }
+  };
+}
+
+let reading = null;
+
+/** Stops what Read aloud is reading, in any chat. */
+export function stopReading() {
+  reading?.stop();
+}
+
+/**
+ * Read aloud under an answer: reads `text` with the voice from Settings, or
+ * stops. key: the answer, so a second press on it only stops. say: a short
+ * line to the person, for a voice that is not there.
+ */
+export function readAloudButton(key, text, say) {
+  const btn = actionButton('./assets/svg/volume-up.svg', 'Read aloud');
+  btn.classList.add('msg-read-btn');
+  btn.addEventListener('click', () => readAloud(key, text(), btn, say));
+  return btn;
+}
+
+async function readAloud(key, text, btn, say) {
+  if (reading) {
+    const was = reading;
+    reading.stop();
+    if (was.key === key) return;
+  }
+  const voice = voiceBridge();
+  if (!voice || !text) return;
+  let status = null;
+  try { status = await voice.status(); } catch {}
+  if (status && status.available === false && cannotText(status.message)) {
+    say(cannotText(status.message), { long: true });
+    return;
+  }
+  if (!status?.packs?.some(p => p.kind === 'tts' && p.installed)) {
+    say('No voice yet. Get one in Settings > AI / LLMs, under Voice.', { long: true });
+    return;
+  }
+  const icon = btn.querySelector('.icon');
+  const me = { key, stop: () => {} };
+  reading = me;
+  btn.classList.add('active');
+  btn.title = 'Stop reading';
+  icon.style.setProperty('--icon', 'url(./assets/svg/stop.svg)');
+  const speech = speakText(text);
+  me.stop = () => speech.stop();
+  try {
+    await speech.played;
+  } catch (err) {
+    say(errorText(err), { long: true });
+  } finally {
+    speech.stop();
+    if (reading === me) reading = null;
+    btn.classList.remove('active');
+    btn.title = 'Read aloud';
+    icon.style.setProperty('--icon', 'url(./assets/svg/volume-up.svg)');
+  }
+}

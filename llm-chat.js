@@ -9,7 +9,9 @@ import { openFileView } from './file-view.js';
 import { followList, phaseAfter, whenSent } from './queue.js';
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
-import { Mic, Player, RATE, speechLang } from './voice.js';
+import { speechLang } from './voice.js';
+import { cannotText, copyButton, copyText, editAction, errorText, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { createDictation, joinWords } from './dictation.js';
 import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, putMedia, seconds } from './media.js';
 import { store } from './store.js';
 import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
@@ -49,13 +51,6 @@ const NO_VOICE = 'No voice yet. Get one in Settings > AI / LLMs, under Voice, an
 const NO_MUSIC = "PeerSky can't make music or songs. It can read text aloud with a voice from Settings > AI / LLMs.";
 const NOTHING_TO_READ = 'There is nothing to read aloud yet. Ask something first, or put the words after a colon: "read aloud: hello".';
 const OWN_REPLIES = new Set([NO_GENERATOR, NO_VOICE, NO_MUSIC]);
-// PeerSky's own words for a computer that cannot make pictures or speak
-// whatever models it has ("Making pictures needs macOS 26 or later. Update
-// macOS to use it."): AI Chat answers with them as they are.
-const CANNOT = /^(?:Making pictures needs macOS|Voice needs macOS|Pictures cannot be made on this kind of computer|Voice is not available on this kind of computer|This copy of PeerSky has no voice engine)[^\n]{0,120}$/;
-function cannotText(why) {
-  return typeof why === 'string' && CANNOT.test(why) ? why : '';
-}
 const SETTINGS_WORDS = 'Settings > AI / LLMs';
 
 let currentSessionId     = null;
@@ -83,7 +78,6 @@ let modelInfo;
 let modelInfoAsked       = 0;
 let modelInfoShown       = 0;
 let modelInfoReady       = Promise.resolve();
-let statusTimer          = 0;
 // Site icons for sources, kept for this tab: a data: URL, or null for none.
 const icons              = new Map();
 // Voice mode, while it is open: it hears each answer as it comes.
@@ -102,6 +96,9 @@ const attachBtn     = document.getElementById('attach-btn');
 const fileInput     = document.getElementById('file-input');
 const attachList    = document.getElementById('attach-list');
 const statusEl      = document.getElementById('composer-status');
+// A short line above the message box: files that could not be attached, a
+// model that is gone. It goes after a while.
+const say           = sayIn(statusEl);
 const dropOverlay   = document.getElementById('drop-overlay');
 const ctxMenu       = document.getElementById('chat-ctx-menu');
 const renameModal   = document.getElementById('rename-modal');
@@ -248,7 +245,7 @@ function setBubble(bubble, text, markdown = false, live = false) {
   // under it, and its [1], [2] link to them.
   const { answer, sources } = splitSources(text);
   // Drawn whole, then only what changed goes into the page (patchChildren).
-  const drawn = renderMarkdown(live ? liveMarkdown(answer) : answer, document, { onCopy: safeCopy });
+  const drawn = renderMarkdown(live ? liveMarkdown(answer) : answer, document, { onCopy: copyText });
   linkCitations(drawn, sources, document);
   patchChildren(bubble, drawn);
   showSources(bubble, sources);
@@ -614,14 +611,6 @@ function searchAvailable() {
   return typeof window._llmBridge?.searchStream === 'function';
 }
 
-// A short line above the message box: files that could not be attached, a
-// model that is gone. It goes after a while.
-function say(text, { long = false } = {}) {
-  clearTimeout(statusTimer);
-  statusEl.textContent = text || '';
-  statusEl.hidden = !text;
-  if (text) statusTimer = setTimeout(() => { statusEl.hidden = true; }, long ? 14000 : 7000);
-}
 
 async function loadSidebar() {
   if (!memoryEnabled || !window.llmMemory) {
@@ -874,148 +863,32 @@ document.addEventListener('keydown', (e) => {
 
 // The globe: web search on or off. Hidden in a PeerSky without it.
 webBtn.hidden = !searchAvailable();
-// The microphone and voice mode, in a PeerSky with voice.
-micBtn.hidden = !window._llmBridge?.voice;
-voiceBtn.hidden = !window._llmBridge?.voice;
+// Voice mode, in a PeerSky with voice.
+voiceBtn.hidden = !voiceBridge();
 setWeb(web);
 webBtn.addEventListener('click', () => setWeb(!web));
 
-// --- The microphone: speak a message, then edit and send it ---
-//
-// Click to listen, click again (or stop talking) to have it written into
-// the message box. It asks for the microphone once, through PeerSky's
-// usual prompt. Voice detection and speech to text run in PeerSky, on this
-// computer (src/llm/voice).
-let dictation = null;
-// Voice detection gets the microphone this often.
-const DICTATE_FEED = Math.round(RATE * 0.25);
-// Quiet this long after talking stops it; nothing said for this long too.
-const DICTATE_QUIET = 1200;
-const DICTATE_NOTHING = 8000;
-
-function setMicState(listening, writing = false) {
-  micBtn.setAttribute('aria-pressed', String(listening));
-  micBtn.classList.toggle('writing', writing);
-  micBtn.title = writing ? 'Writing down what you said…' : listening ? 'Stop and write it down' : 'Speak your message';
-  micBtn.setAttribute('aria-label', micBtn.title);
-  if (!listening) micBtn.style.setProperty('--level', '0');
-}
-
-function voiceError(err) {
-  return errorText(err);
-}
-
-async function startDictation() {
-  const voice = voiceBridge();
-  if (!voice || dictation) return;
-  let status = null;
-  try { status = await voice.status(); } catch {}
-  // This computer cannot do voice at all: PeerSky's own words for why.
-  if (!status?.available) { say(cannotText(status?.message) || 'Voice is not available in this PeerSky.', { long: true }); return; }
-  if (!status.packs.some(p => p.kind === 'stt' && p.installed)) {
-    say('No speech to text model yet. Get one in Settings > AI / LLMs, under Voice.', { long: true });
-    return;
-  }
-  const vad = status.packs.some(p => p.id === 'silero-vad' && p.installed);
-  // Speech to text loads its model while the person talks (voice-mode.js).
-  Promise.resolve(voice.transcribe({ pcm: new Int16Array(RATE / 2).buffer, language: 'en' })).catch(() => {});
-  const d = { chunks: [], samples: 0, batch: [], batchLength: 0, session: null, heard: false, quietSince: 0, started: Date.now(), feeding: Promise.resolve(), done: false, chat: currentSessionId };
-  dictation = d;
-  setMicState(true);
-  const check = (speaking) => {
-    const now = Date.now();
-    if (speaking) { d.heard = true; d.quietSince = 0; return; }
-    if (d.heard) {
-      if (!d.quietSince) d.quietSince = now;
-      if (now - d.quietSince > DICTATE_QUIET) finishDictation();
-    } else if (now - d.started > DICTATE_NOTHING) finishDictation();
-  };
-  d.mic = new Mic({
-    onLevel: (level) => {
-      micBtn.style.setProperty('--level', level.toFixed(2));
-      // Without voice detection, loudness says when someone talks.
-      if (!vad && !d.done) check(level > 0.45);
-    },
-    onChunk: (pcm) => {
-      if (d.done) return;
-      d.chunks.push(pcm);
-      d.samples += pcm.length;
-      if (d.samples > 110 * RATE) { finishDictation(); return; }
-      if (!d.session) return;
-      d.batch.push(pcm);
-      d.batchLength += pcm.length;
-      if (d.batchLength < DICTATE_FEED) return;
-      const all = new Int16Array(d.batchLength);
-      let at = 0;
-      for (const b of d.batch) { all.set(b, at); at += b.length; }
-      d.batch = [];
-      d.batchLength = 0;
-      const id = d.session;
-      d.feeding = d.feeding.then(async () => {
-        if (d.done) return;
-        try { check(!!(await voice.listenFeed(id, all.buffer)).speaking); } catch {}
-      });
+// The microphone (dictation.js): what was said goes in the box of the chat
+// it was said in, or in that chat's draft when the person went to another.
+const dictation = createDictation({
+  button: micBtn,
+  say,
+  where: () => currentSessionId,
+  put(words, chat) {
+    if (chat !== currentSessionId) {
+      const draft = joinWords(shelf.peek(chat)?.draft ?? loadDraft(chat), words);
+      shelf.keep(chat, { draft });
+      saveDraft(chat, draft);
+      return;
     }
-  });
-  try {
-    await d.mic.start();
-  } catch (err) {
-    dictation = null;
-    setMicState(false);
-    say(err?.name === 'NotAllowedError' ? 'AI Chat may not use the microphone. Allow it in the site panel by the address bar.' : 'Could not use the microphone: ' + voiceError(err), { long: true });
-    return;
+    promptBox.value = joinWords(promptBox.value, words);
+    autoResize();
+    updateSendButton();
+    saveDraft(currentSessionId, promptBox.value);
+    promptBox.focus();
+    promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
   }
-  if (vad) {
-    try { d.session = (await voice.listenStart({ minSilence: 0.8 })).id; } catch {}
-  }
-}
-
-async function finishDictation() {
-  const d = dictation;
-  if (!d || d.done) return;
-  d.done = true;
-  d.mic?.stop();
-  const voice = voiceBridge();
-  if (d.session) Promise.resolve(voice.listenStop(d.session)).catch(() => {});
-  if (!d.heard || d.samples < RATE * 0.3) {
-    dictation = null;
-    setMicState(false);
-    say('Did not hear anything.');
-    return;
-  }
-  const all = new Int16Array(d.samples);
-  let at = 0;
-  for (const c of d.chunks) { all.set(c, at); at += c.length; }
-  setMicState(false, true);
-  try {
-    const result = await voice.transcribe({ pcm: all.buffer, language: 'auto' });
-    const words = String(result?.text || '').trim();
-    const join = (before) => before && !/\s$/.test(before) ? before + ' ' + words : before + words;
-    if (words && d.chat !== currentSessionId) {
-      // The person went to another chat meanwhile: the words go to the
-      // draft of the chat they were said in.
-      const draft = join(shelf.peek(d.chat)?.draft ?? loadDraft(d.chat));
-      shelf.keep(d.chat, { draft });
-      saveDraft(d.chat, draft);
-    } else if (words) {
-      promptBox.value = join(promptBox.value);
-      autoResize();
-      updateSendButton();
-      saveDraft(currentSessionId, promptBox.value);
-      promptBox.focus();
-      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
-    } else {
-      say('Did not catch any words.');
-    }
-  } catch (err) {
-    say(voiceError(err), { long: true });
-  } finally {
-    dictation = null;
-    setMicState(false);
-  }
-}
-
-micBtn.addEventListener('click', () => { if (dictation) finishDictation(); else startDictation(); });
+});
 
 // Resolves once no answer is on its way in this tab.
 function whenIdle() {
@@ -1071,8 +944,8 @@ const voiceMode = createVoiceMode({
   say
 });
 voiceBtn.addEventListener('click', () => {
-  if (dictation) finishDictation();
-  readingAloud?.stop();
+  if (dictation.on) dictation.finish();
+  stopReading();
   voiceMode.show();
 });
 // AI turned off: the microphone and the voice stop now. PeerSky ended what
@@ -1081,13 +954,8 @@ voiceBtn.addEventListener('click', () => {
 document.addEventListener('peersky-ai-change', () => {
   if (!isAiOff()) return;
   voiceMode.close();
-  readingAloud?.stop();
-  if (dictation) {
-    dictation.done = true;
-    dictation.mic?.stop();
-    dictation = null;
-    setMicState(false);
-  }
+  stopReading();
+  dictation.stop();
 });
 
 // The ghost button: a chat that is not saved, and back. It shows only in a
@@ -1673,38 +1541,11 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   const actions = document.createElement('div');
   actions.className = 'msg-actions';
 
-  const copyBtn = makeActionBtn('./assets/svg/copy.svg', 'Copy');
-  copyBtn.addEventListener('click', () => {
-    safeCopy(bubbleText(bubble));
-    copyBtn.classList.add('done');
-    copyBtn.title = 'Copied';
-    setTimeout(() => { copyBtn.classList.remove('done'); copyBtn.title = 'Copy'; }, 1200);
-  });
-  actions.appendChild(copyBtn);
+  actions.appendChild(copyButton(() => bubbleText(bubble)));
 
-  const editArea = document.createElement('div');
-  editArea.className = 'msg-edit-area';
-  const editTA = document.createElement('textarea');
-  editTA.className = 'msg-edit-textarea';
-  editTA.setAttribute('aria-label', 'Edit message');
-  const editBtns = document.createElement('div');
-  editBtns.className = 'msg-edit-btns';
-  const sendEditBtn = document.createElement('button');
-  sendEditBtn.className = 'msg-edit-send';
-  sendEditBtn.textContent = 'Send';
-  const cancelEditBtn = document.createElement('button');
-  cancelEditBtn.className = 'msg-edit-cancel';
-  cancelEditBtn.textContent = 'Cancel';
-  cancelEditBtn.addEventListener('click', () => editArea.classList.remove('open'));
-  editBtns.append(sendEditBtn, cancelEditBtn);
-  editArea.append(editTA, editBtns);
-
+  let editArea = null;
   if (role === 'user') {
-    const editBtn = makeActionBtn('./assets/svg/edit.svg', 'Edit');
-    editBtn.addEventListener('click', () => { editTA.value = bubbleText(bubble); editArea.classList.add('open'); editTA.focus(); });
-    actions.appendChild(editBtn);
-    sendEditBtn.addEventListener('click', () => {
-      const newContent = editTA.value.trim();
+    const edit = editAction(() => bubbleText(bubble), (newContent) => {
       if (!newContent && !div._files?.length) return;
       // One answer at a time: a second would take over Stop from the first.
       if (run) { say('Wait for the answer, or stop it, before you edit.'); return; }
@@ -1714,13 +1555,14 @@ function addMessage(role, content, save = true, route = null, attached = null, w
       forgetMessages(msgs.slice(msgs.indexOf(div)));
       div._unkept = true;
       setBubble(bubble, newContent);
-      editArea.classList.remove('open');
+      edit.close();
       msgs.slice(msgs.indexOf(div) + 1).forEach(m => m.remove());
       runInference();
     });
+    actions.appendChild(edit.button);
+    editArea = edit.area;
   } else {
-    const retryBtn = makeActionBtn('./assets/svg/arrow-repeat.svg', 'Retry');
-    retryBtn.addEventListener('click', () => {
+    const retryBtn = retryButton(() => {
       if (run) { say('Wait for the answer, or stop it, before you retry.'); return; }
       const allMsgs = [...messagesEl.querySelectorAll('.message')];
       const idx = allMsgs.indexOf(div);
@@ -1732,13 +1574,13 @@ function addMessage(role, content, save = true, route = null, attached = null, w
     actions.appendChild(retryBtn);
     div._retry = () => retryBtn.click();
     // Reads the answer aloud with the voice from Settings, or stops.
-    const readBtn = makeActionBtn('./assets/svg/volume-up.svg', 'Read aloud');
-    readBtn.classList.add('msg-read-btn');
-    readBtn.addEventListener('click', () => readAloud(div, readBtn));
-    actions.appendChild(readBtn);
+    actions.appendChild(readAloudButton(div, () => {
+      const text = splitSources(bubbleText(bubble)).answer.trim();
+      return isNotice(text) ? '' : text;
+    }, say));
   }
 
-  div.append(roleEl, ...(filesEl ? [filesEl] : []), bubble, actions, editArea);
+  div.append(roleEl, ...(filesEl ? [filesEl] : []), bubble, actions, ...(editArea ? [editArea] : []));
   // A question that is only files shows no empty bubble.
   if (role === 'user' && !content && filesEl) bubble.hidden = true;
   if (role === 'user' && typeof extra?.filesNote === 'string') setFilesNote(div, extra.filesNote.slice(0, 2000));
@@ -1808,37 +1650,6 @@ function setContinued(div, names) {
     div.querySelector('.msg-bubble').after(note);
   }
   note.textContent = 'Continued on ' + names.map(name => name || 'another device').join(', then ');
-}
-
-// An action under a message: the icon alone, named for screen readers.
-function makeActionBtn(src, label) {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'msg-action-btn';
-  btn.title = label;
-  btn.setAttribute('aria-label', label);
-  const icon = document.createElement('span');
-  icon.className = 'icon';
-  icon.setAttribute('aria-hidden', 'true');
-  icon.style.setProperty('--icon', `url(${src})`);
-  btn.appendChild(icon);
-  return btn;
-}
-
-function safeCopy(text) {
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
-  } else { fallbackCopy(text); }
-}
-
-function fallbackCopy(text) {
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-  document.body.appendChild(ta);
-  ta.focus(); ta.select();
-  try { document.execCommand('copy'); } catch {}
-  document.body.removeChild(ta);
 }
 
 // The send button: Stop while an answer comes and there is nothing new to
@@ -2246,97 +2057,6 @@ function setStopped(msgEl, why = 'repeat', said = '') {
   note.appendChild(retry);
 }
 
-// The voice: Settings' choice, on this computer. null in a PeerSky without it.
-function voiceBridge() {
-  return window._llmBridge?.voice || null;
-}
-
-// Speech for text, a sentence at a time, played as it comes. Resolves when
-// it has all been played or was stopped; stop() stops it at once.
-function speakText(text, { lang = speechLang(text), onLevel, player = null } = {}) {
-  const voice = voiceBridge();
-  const own = !player;
-  const out = player || new Player({ onLevel });
-  let id = null;
-  let stopped = false;
-  const finished = (async () => {
-    try {
-      ({ id } = await voice.speak({ text: text.slice(0, 20000), lang }));
-    } catch (err) {
-      // A voice that does not speak this language reads it in English.
-      if (lang === 'en' || stopped) throw err;
-      ({ id } = await voice.speak({ text: text.slice(0, 20000), lang: 'en' }));
-    }
-    for (;;) {
-      if (stopped) return;
-      const step = await voice.speakNext(id);
-      if (stopped || step.done) return;
-      out.enqueue(step.value.pcm, step.value.sampleRate);
-    }
-  })();
-  // Stopping ends the wait at once: a player stopped calls no onIdle.
-  let idle = null;
-  const played = finished.then(() => new Promise((resolve) => {
-    if (stopped || !out.playing) return resolve();
-    idle = resolve;
-    const prev = out.onIdle;
-    out.onIdle = () => { out.onIdle = prev; prev?.(); resolve(); };
-  }));
-  return {
-    played,
-    stop() {
-      stopped = true;
-      if (id) Promise.resolve(voice.speakStop(id)).catch(() => {});
-      if (own) out.close(); else out.stop();
-      idle?.();
-    }
-  };
-}
-
-let readingAloud = null;
-
-// The speaker button under an answer: reads it aloud, or stops.
-async function readAloud(msgEl, btn) {
-  if (readingAloud) {
-    const was = readingAloud;
-    readingAloud.stop();
-    if (was.msgEl === msgEl) return;
-  }
-  const voice = voiceBridge();
-  if (!voice) return;
-  const text = splitSources(bubbleText(msgEl.querySelector('.msg-bubble'))).answer.trim();
-  if (!text || isNotice(text)) return;
-  let status = null;
-  try { status = await voice.status(); } catch {}
-  if (status && status.available === false && cannotText(status.message)) {
-    say(cannotText(status.message), { long: true });
-    return;
-  }
-  if (!status?.packs?.some(p => p.kind === 'tts' && p.installed)) {
-    say('No voice yet. Get one in Settings > AI / LLMs, under Voice.', { long: true });
-    return;
-  }
-  const icon = btn.querySelector('.icon');
-  const me = { msgEl, stop: () => {} };
-  readingAloud = me;
-  btn.classList.add('active');
-  btn.title = 'Stop reading';
-  icon.style.setProperty('--icon', 'url(./assets/svg/stop.svg)');
-  const speech = speakText(text);
-  me.stop = () => speech.stop();
-  try {
-    await speech.played;
-  } catch (err) {
-    say(errorText(err), { long: true });
-  } finally {
-    speech.stop();
-    if (readingAloud === me) readingAloud = null;
-    btn.classList.remove('active');
-    btn.title = 'Read aloud';
-    icon.style.setProperty('--icon', 'url(./assets/svg/volume-up.svg)');
-  }
-}
-
 // The Thinking line while a picture is made: "Generating…", how far, and a bar.
 function pictureStep(e) {
   if (e.phase === 'engine') return e.total ? `Getting the picture engine… ${Math.round(100 * e.received / e.total)}%` : 'Getting the picture engine…';
@@ -2445,7 +2165,7 @@ async function makeAudio(msgEl, thinking, words, signal, sessionId) {
 function lastAnswerText(answerEl) {
   const answers = [...messagesEl.querySelectorAll('.message.msg-assistant')].filter(m => m !== answerEl && !m._media);
   const text = splitSources(bubbleText(answers.at(-1)?.querySelector('.msg-bubble'))).answer.trim();
-  return text && !isNotice(text) && !OWN_REPLIES.has(text) && !CANNOT.test(text) ? text : '';
+  return text && !isNotice(text) && !OWN_REPLIES.has(text) && !cannotText(text) ? text : '';
 }
 
 // The question an answer is for: the last message sent before it.
@@ -3169,14 +2889,6 @@ function addReasoning(msgEl, label = 'Thinking') {
 
 // The message PeerSky wrote, without what Electron puts around an error from
 // the main process ("Error invoking remote method 'llm-iterate-next': Error: ").
-function errorText(err) {
-  const msg = String(err?.message || err || 'Something went wrong')
-    .replace(/^Error invoking remote method '[^']*': /, '').replace(/^[A-Za-z]*Error: /, '');
-  // The engine's words come with llama.cpp's own log lines after them:
-  // said plainly, as P2PMD and PeerPad say it.
-  if (/^llama\.cpp stopped/.test(msg)) return 'The model stopped while it was writing.';
-  return msg;
-}
 
 // A sentence ends with a full stop, whoever wrote it: "The other device
 // stopped answering" comes without one.

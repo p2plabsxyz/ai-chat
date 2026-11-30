@@ -5,8 +5,10 @@
 //
 // An agent's chat has the panel to itself: its own messages and message
 // box, beside AI Chat's own (llm-chat.js), which is hidden meanwhile and
-// carries on as it was. Everything a model or a page wrote is drawn as
-// text (markdown.js builds nodes, never HTML).
+// carries on as it was. Its messages have what AI Chat's own have under
+// them (msg-actions.js), and its box the microphone and voice mode.
+// Everything a model or a page wrote is drawn as text (markdown.js builds
+// nodes, never HTML).
 
 import { liveMarkdown, patchChildren, renderMarkdown } from './markdown.js';
 import { followList } from './queue.js';
@@ -14,6 +16,10 @@ import { cleanRoute, routeLabel, waitText } from './route.js';
 import { readFile } from './files.js';
 import { cleanName } from './attachments.js';
 import { store } from './store.js';
+import { copyButton, copyText, editAction, errorText, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { createDictation, joinWords } from './dictation.js';
+import { createVoiceMode } from './voice-mode.js';
+import { isAiOff } from './ai-off.js';
 import {
   EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, askWords, blankAgent, deniedNote, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatId,
   saveProblem, short, sideChats, stepLine
@@ -93,11 +99,6 @@ function agentOf(id) {
   return agents.find((a) => a.id === id) || null;
 }
 
-function errorText(err) {
-  const msg = String(err?.message || err || 'Something went wrong');
-  return msg.replace(/^Error invoking remote method '[^']*': /, '').replace(/^[A-Za-z]*Error: /, '');
-}
-
 // ── The panel ──────────────────────────────────────────────────────────
 
 const panel = el('section');
@@ -128,11 +129,30 @@ const sendIcon = el('img');
 sendIcon.alt = '';
 sendIcon.src = './assets/svg/arrow-up.svg';
 sendBtn.appendChild(sendIcon);
-composer.append(promptBox, sendBtn);
+// The microphone and voice mode, as AI Chat's own box has them.
+const micBtn = button('icon-btn mic-btn', '', null, { label: 'Speak your message' });
+micBtn.setAttribute('aria-pressed', 'false');
+const micLevel = el('span', 'mic-level');
+micLevel.setAttribute('aria-hidden', 'true');
+micBtn.append(micLevel, icon('mic', 17));
+const voiceBtn = button('icon-btn', '', () => {
+  if (dictation.on) dictation.finish();
+  stopReading();
+  voiceMode.show();
+}, { label: 'Voice mode', title: 'Voice mode: talk with this agent' });
+voiceBtn.appendChild(icon('soundwave', 17));
+voiceBtn.hidden = !voiceBridge();
+composer.append(promptBox, micBtn, voiceBtn, sendBtn);
 const jumpBtn = button('jump-btn', '', null, { label: 'Jump to latest' });
 jumpBtn.hidden = true;
 jumpBtn.appendChild(icon('arrow-down', 16));
-form.append(jumpBtn, composer);
+// A short line above the box: no voice yet, or a message that must wait.
+const sayLine = el('div', 'composer-status');
+sayLine.setAttribute('role', 'status');
+sayLine.setAttribute('aria-live', 'polite');
+sayLine.hidden = true;
+const say = sayIn(sayLine);
+form.append(jumpBtn, sayLine, composer);
 // The list follows a run down only while the person is at its bottom, as
 // AI Chat's own chats do (queue.js followList): steps, words, the status
 // and an ask arriving never pull a person reading further up back down.
@@ -148,6 +168,44 @@ promptBox.addEventListener('input', () => { resize(); updateSend(); keepDraft();
 function keepDraft() {
   if (open && !editor) store.setDraft(open.chatId, promptBox.value);
 }
+
+// What was said goes in the box of the agent chat it was said in, or in
+// that chat's draft when another is on screen now.
+const dictation = createDictation({
+  button: micBtn,
+  say,
+  where: () => open?.chatId || '',
+  put(words, chat) {
+    if (!chat) return;
+    if (open?.chatId === chat && !editor) {
+      promptBox.value = joinWords(promptBox.value, words);
+      resize();
+      updateSend();
+      keepDraft();
+      promptBox.focus();
+      promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
+    } else store.setDraft(chat, joinWords(store.draft(chat), words));
+  }
+});
+
+// Voice mode (voice-mode.js) over the agent's chat: what is said goes as a
+// message, and the agent's answer is read aloud as it comes. Its steps are
+// said under the circle, never read out. An ask closes it, to be answered
+// by hand.
+let voiceTap = null;
+const voiceMode = createVoiceMode({
+  root: panel,
+  voice: voiceBridge,
+  send: (text) => send(text, { voice: true }),
+  stopAnswer: () => stopRun(),
+  whenIdle: () => new Promise((resolve) => {
+    const started = Date.now();
+    const check = () => { if (!live.has(open?.chatId) || Date.now() - started > 5000) resolve(); else setTimeout(check, 50); };
+    check();
+  }),
+  setTap: (tap) => { voiceTap = tap; },
+  say
+});
 
 function resize() {
   promptBox.style.height = 'auto';
@@ -174,6 +232,7 @@ function closeChatsOverlay() {
 // ask in it waits there: leaving a chat never answers one.
 function leave() {
   if (!inAgentMode()) return;
+  voiceMode.close();
   body.replaceChildren();
   open = null;
   editor = null;
@@ -191,10 +250,32 @@ function remember() {
 
 // ── Messages ───────────────────────────────────────────────────────────
 
+// Where a message is in its chat, as PeerSky keeps it: Retry and an edit
+// name it so.
+function placeOf(div) {
+  return div.parentElement ? [...div.parentElement.children].filter((m) => m.classList.contains('message')).indexOf(div) : -1;
+}
+
+// What waits for the answer on its way in the chat on screen.
+function busyHere(what) {
+  if (!live.has(open?.chatId)) return false;
+  say(`Wait for the answer, or stop it, before you ${what}.`);
+  return true;
+}
+
 function userMessage(text) {
   const div = el('div', 'message msg-user');
   div.dataset.role = 'user';
-  div.append(el('div', 'msg-role', 'You'), el('div', 'msg-bubble', text));
+  const bubble = el('div', 'msg-bubble', text);
+  const actions = el('div', 'msg-actions');
+  // Edit sends the new words from here: what came after goes.
+  const edit = editAction(() => bubble.textContent, (words) => {
+    if (!words || busyHere('edit')) return;
+    edit.close();
+    send(words, { again: { at: placeOf(div), text: words } });
+  });
+  actions.append(copyButton(() => bubble.textContent), edit.button);
+  div.append(el('div', 'msg-role', 'You'), bubble, actions, edit.area);
   return div;
 }
 
@@ -215,16 +296,14 @@ function answerMessage(agent) {
   const note = el('div', 'msg-note');
   note.hidden = true;
   const actions = el('div', 'msg-actions');
-  const copy = button('msg-action-btn', '', () => {
-    navigator.clipboard?.writeText(msg.text).catch(() => {});
-    copy.classList.add('done');
-    setTimeout(() => copy.classList.remove('done'), 1200);
-  }, { label: 'Copy' });
-  copy.appendChild(icon('copy', 14));
-  actions.appendChild(copy);
+  // Retry asks its question again, for a better answer (send, again).
+  const retry = retryButton(() => {
+    if (!busyHere('retry')) send('', { again: { at: placeOf(div) } });
+  });
+  actions.append(copyButton(() => msg.text), retry, readAloudButton(div, () => (msg.failed ? '' : msg.text), say));
   div.append(role, weak, stepsEl, askBox, status, bubble, note, actions);
   const msg = {
-    el: div, role, weak, stepsEl, askBox, status, bubble, note, steps: [], text: '', model: '', route: null,
+    el: div, role, weak, stepsEl, askBox, status, bubble, note, steps: [], text: '', model: '', route: null, failed: false,
     setRole() {
       const parts = [agent?.name || 'Agent'];
       if (msg.model) parts.push(msg.model);
@@ -248,7 +327,7 @@ function answerMessage(agent) {
       // Drawn whole, then only what changed goes into the page, as a chat's
       // answer is (markdown.js patchChildren): a long answer lays out its
       // new end, not all of it at every piece.
-      patchChildren(bubble, renderMarkdown(coming ? liveMarkdown(text) : text, document, { onCopy: (t) => navigator.clipboard?.writeText(t).catch(() => {}) }));
+      patchChildren(bubble, renderMarkdown(coming ? liveMarkdown(text) : text, document, { onCopy: copyText }));
     },
     setStatus(text) {
       status.textContent = text || '';
@@ -266,6 +345,7 @@ function answerMessage(agent) {
       bubble.classList.remove('md');
       bubble.textContent = '⚠️ ' + text;
       msg.text = text;
+      msg.failed = true;
       if (/Settings/.test(text)) {
         const a = el('a', 'msg-settings-link', 'Open Settings > AI / LLMs');
         a.href = 'peersky://settings/llm';
@@ -363,18 +443,24 @@ function stopRun() {
   if (entry.stream) Promise.resolve(api.stop(entry.stream)).catch(() => {});
 }
 
-async function send(given, { resume = false } = {}) {
+// given: words not from the box (voice mode). resume: Go on. again: Retry on
+// the answer at `at`, or the question at `at` edited to `text`. voice: said
+// in voice mode, and its answer is read aloud there.
+async function send(given, { resume = false, again = null, voice = false } = {}) {
   if (!open || editor) return;
   const { agentId, chatId } = open;
   if (live.has(chatId)) return;
-  const text = resume ? '' : String(typeof given === 'string' ? given : promptBox.value).trim();
-  if (!resume && !text) return;
+  const text = resume || again ? '' : String(typeof given === 'string' ? given : promptBox.value).trim();
+  if (!resume && !again && !text) return;
   const agent = agentOf(agentId);
   if (!agent) return;
-  if (!resume && typeof given !== 'string') { promptBox.value = ''; resize(); }
-  // Sent: the box of this chat is empty now, and it is no longer the new
-  // chat waiting for this agent.
-  if (!resume) store.setDraft(chatId, '');
+  // Sent from the box: it is empty now, and so is this chat's draft.
+  if (typeof given !== 'string') {
+    promptBox.value = '';
+    resize();
+    store.setDraft(chatId, '');
+  }
+  // No longer the new chat waiting for this agent.
   if (fresh.get(agentId) === chatId) fresh.delete(agentId);
   const box = messagesHost.firstElementChild?.classList.contains('ag-chat') ? messagesHost.firstElementChild : chatBox();
   box.querySelector('.ag-welcome')?.remove();
@@ -387,6 +473,15 @@ async function send(given, { resume = false } = {}) {
     last?.remove();
     msg = answerMessage(agent);
     msg.setSteps(steps);
+  } else if (again) {
+    // As PeerSky keeps it from now on: the question, with its new words for
+    // an edit, and nothing after it.
+    const items = [...box.children].filter((m) => m.classList.contains('message'));
+    let at = again.at;
+    while (again.text === undefined && at >= 0 && items[at]?.dataset.role !== 'user') at--;
+    if (again.text !== undefined) items[at]?.querySelector('.msg-bubble')?.replaceChildren(again.text);
+    for (const m of items.slice(at + 1)) m.remove();
+    msg = answerMessage(agent);
   } else {
     question = userMessage(text);
     box.appendChild(question);
@@ -397,7 +492,7 @@ async function send(given, { resume = false } = {}) {
   box.appendChild(msg.el);
   // In its agent's list at once, as the chat PeerSky keeps it from now on
   // (sideChats), and working there until the answer is done.
-  const entry = { agentId, chatId, box, msg, stream: null, run: null, ask: null, stopped: false, words: '', title: short(text, 80), at: Date.now() };
+  const entry = { agentId, chatId, box, msg, stream: null, run: null, ask: null, stopped: false, words: '', title: short(text, 80), at: Date.now(), voice: voice ? voiceTap : null };
   live.set(chatId, entry);
   expanded.add(agentId);
   const shownHere = () => open?.chatId === chatId && !editor;
@@ -407,7 +502,7 @@ async function send(given, { resume = false } = {}) {
   try {
     let started;
     try {
-      started = await api.run({ agent: agentId, chat: chatId, text, resume });
+      started = await api.run({ agent: agentId, chat: chatId, text, resume, ...(again && { again }), ...(voice && { voice: true }) });
     } catch (err) {
       // Refused before PeerSky took it: nothing was sent. What was typed
       // goes back in this chat's box, and why is said in the chat.
@@ -431,6 +526,7 @@ async function send(given, { resume = false } = {}) {
   } catch (err) {
     const text = errorText(err);
     entry.ask = null;
+    entry.voice?.end({ answer: '', aborted: text === 'Stopped' || entry.stopped });
     msg.askBox.replaceChildren();
     msg.setStatus('');
     if (text === 'Stopped' || entry.stopped) {
@@ -451,6 +547,7 @@ async function send(given, { resume = false } = {}) {
 
 function onEvent(entry, event) {
   const { msg } = entry;
+  const tap = entry.voice;
   if (event.start) {
     msg.model = short(event.start.model, 60);
     msg.setRole();
@@ -461,6 +558,7 @@ function onEvent(entry, event) {
     entry.words = '';
     msg.setText('');
     msg.setStatus('Thinking…');
+    tap?.restart();
   }
   if (event.route) {
     msg.route = cleanRoute(event.route);
@@ -469,11 +567,15 @@ function onEvent(entry, event) {
   if (event.memory) memoryNote(msg, event.memory.devices);
   // A wait for room before it starts, or a device gone quiet part way
   // ("Studio is not answering. Still trying."), in AI Chat's own words.
-  if ('waiting' in event) msg.setStatus(event.waiting ? waitText(event.waiting, { model: msg.model }) : entry.words ? '' : 'Thinking…');
+  if ('waiting' in event) {
+    msg.setStatus(event.waiting ? waitText(event.waiting, { model: msg.model }) : entry.words ? '' : 'Thinking…');
+    tap?.step(event.waiting ? waitText(event.waiting, { model: msg.model }) : '');
+  }
   if (event.retry) {
     entry.words = '';
     msg.setText('');
     msg.setStatus(WORDS.retry);
+    tap?.restart();
   }
   if (event.limit) msg.setNote(`It stopped after ${event.limit.steps} steps.`);
   if (event.step) {
@@ -482,10 +584,20 @@ function onEvent(entry, event) {
     msg.setText('');
     msg.setSteps(mergeSteps(msg.steps, event.step));
     msg.setStatus(event.step.status === 'running' ? stepLine(event.step) + '…' : event.step.status === 'asking' ? '' : 'Thinking…');
+    // Voice mode says the step under its circle, and reads none of it.
+    tap?.restart();
+    tap?.step(event.step.status === 'running' ? stepLine(event.step) + '…' : '');
   }
   if (event.ask) {
     entry.ask = event.ask;
     msg.setStatus('');
+    // Allow and Don't allow are pressed by hand: voice mode steps aside for
+    // the card, and the run goes on.
+    if (tap) {
+      tap.end({ answer: '' });
+      entry.voice = null;
+      voiceMode.close();
+    }
     const card = askCard(entry, event.ask);
     msg.askBox.replaceChildren(card);
     // For the keyboard: the focus goes to Don't allow, never to Allow, and
@@ -500,8 +612,10 @@ function onEvent(entry, event) {
     entry.words += event.content;
     msg.setStatus('');
     msg.setText(entry.words, { live: true });
+    tap?.delta(event.content);
   }
   if (event.done) {
+    tap?.end({ answer: event.done.content || '' });
     msg.setStatus('');
     msg.askBox.replaceChildren();
     msg.setSteps(Array.isArray(event.done.steps) ? event.done.steps : msg.steps);
@@ -579,6 +693,8 @@ async function enter(agentId, chatId = null) {
   const mine = ++asked;
   editor = null;
   const id = chatId || fresh.get(agentId) || newChatId();
+  // Voice mode talks with the chat it was opened over.
+  if (open?.chatId !== id) voiceMode.close();
   if (!chatId) fresh.set(agentId, id);
   open = { agentId, chatId: id };
   expanded.add(agentId);
@@ -1022,6 +1138,7 @@ function openEditor(agent, { draft = null, busy = '', note = '' } = {}) {
   // Chat's own chat.
   const cameFrom = editor?.cameFrom !== undefined ? editor.cameFrom : (inAgentMode() && open ? { ...open } : null);
   editor = { busy: !!busy, cameFrom, agentId: existing ? existing.id : null };
+  voiceMode.close();
   appEl.classList.add('agent-mode');
   closeChatsOverlay();
   headName.replaceChildren(el('span', '', existing ? WORDS.editAgent : WORDS.newAgent));
@@ -1423,6 +1540,13 @@ function init() {
   document.getElementById('ctx-agent')?.addEventListener('click', () => {
     document.getElementById('chat-ctx-menu')?.classList.remove('open');
     if (menuChat) draftFrom(menuChat);
+  });
+  // AI turned off: the microphone and the voice stop now.
+  document.addEventListener('peersky-ai-change', () => {
+    if (!isAiOff()) return;
+    voiceMode.close();
+    stopReading();
+    dictation.stop();
   });
   // AI turned off and on again in Settings: PeerSky marks the page, and
   // the list is read again when it is back.
