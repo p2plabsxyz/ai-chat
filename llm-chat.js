@@ -163,7 +163,13 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
     } catch { /* fall through */ }
   }
 
-  if (!currentSessionId) startNewSession();
+  if (!currentSessionId) {
+    startNewSession();
+    // The chat on screen as PeerSky quit had nothing sent yet: what was
+    // typed in it is in the new chat now. Left under its old id, it was
+    // never shown again.
+    if (savedSid) store.moveDraft(savedSid, currentSessionId);
+  }
   showDraft(loadDraft(currentSessionId));
   updateSendButton();
   initFolder({ chat: () => currentSessionId, builtin: () => modelMenu.builtin, say });

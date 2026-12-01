@@ -419,6 +419,21 @@ export function newChatId () {
   return Math.random().toString(36).slice(2) + Date.now().toString(36)
 }
 
+/**
+ * Where an agent chat's draft is kept (store.js). An agent's new chat, not
+ * sent yet, keeps it by its agent (newChatDraft): its own id is made again
+ * after PeerSky starts, and the draft was lost with it. fresh: agent id ->
+ * its new chat.
+ */
+export function draftKey (fresh, chatId) {
+  for (const [agentId, id] of fresh) if (id === chatId) return newChatDraft(agentId)
+  return chatId
+}
+
+export function newChatDraft (agentId) {
+  return `agent-new-${agentId}`.slice(0, 64)
+}
+
 /** An empty agent, as the editor opens on New agent. */
 export function blankAgent () {
   return {

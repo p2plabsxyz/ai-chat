@@ -22,7 +22,7 @@ import { createDictation, joinWords } from './dictation.js';
 import { createVoiceMode } from './voice-mode.js';
 import { isAiOff } from './ai-off.js';
 import {
-  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, deniedNote, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatId,
+  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, deniedNote, draftKey, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatDraft, newChatId,
   saveProblem, short, sideChats, stepLine
 } from './agents.js';
 
@@ -167,7 +167,7 @@ promptBox.addEventListener('input', () => { resize(); updateSend(); keepDraft();
 // Each agent chat's message box keeps its own draft, the way AI Chat's own
 // chats do (store.js: kept by PeerSky, sealed), whatever is opened between.
 function keepDraft() {
-  if (open && !editor) store.setDraft(open.chatId, promptBox.value);
+  if (open && !editor) store.setDraft(draftKey(fresh, open.chatId), promptBox.value);
 }
 
 // What was said goes in the box of the agent chat it was said in, or in
@@ -185,7 +185,10 @@ const dictation = createDictation({
       keepDraft();
       promptBox.focus();
       promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
-    } else store.setDraft(chat, joinWords(store.draft(chat), words));
+    } else {
+      const key = draftKey(fresh, chat);
+      store.setDraft(key, joinWords(store.draft(key), words));
+    }
   }
 });
 
@@ -431,7 +434,7 @@ async function send(given, { resume = false, again = null, voice = false } = {})
   if (typeof given !== 'string') {
     promptBox.value = '';
     resize();
-    store.setDraft(chatId, '');
+    store.setDraft(draftKey(fresh, chatId), '');
   }
   // No longer the new chat waiting for this agent.
   if (fresh.get(agentId) === chatId) fresh.delete(agentId);
@@ -482,7 +485,8 @@ async function send(given, { resume = false, again = null, voice = false } = {})
       if (question) {
         question.remove();
         if (!known.has(chatId) && !fresh.has(agentId)) fresh.set(agentId, chatId);
-        if (!store.draft(chatId)) store.setDraft(chatId, text);
+        const key = draftKey(fresh, chatId);
+        if (!store.draft(key)) store.setDraft(key, text);
         if (open?.chatId === chatId && !editor && !promptBox.value) { promptBox.value = text; resize(); }
       }
       throw err;
@@ -678,7 +682,7 @@ async function enter(agentId, chatId = null) {
   headEdit.hidden = false;
   body.replaceChildren(messagesHost, form);
   promptBox.placeholder = `Message ${agent.name}…`;
-  promptBox.value = store.draft(id);
+  promptBox.value = store.draft(draftKey(fresh, id));
   resize();
   const running = live.get(open.chatId);
   if (running) {
@@ -925,7 +929,7 @@ function confirmDelete(agent) {
     await api.remove(agent.id);
     // The drafts of its chats go with them.
     for (const chat of agent.chats) store.setDraft(chat.id, '');
-    if (fresh.has(agent.id)) store.setDraft(fresh.get(agent.id), '');
+    store.setDraft(newChatDraft(agent.id), '');
     fresh.delete(agent.id);
     if (open?.agentId === agent.id) leave();
     await refresh();

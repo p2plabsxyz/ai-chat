@@ -110,6 +110,14 @@ export function createStore (api = null) {
       call('update', { draft: [id, value || null] })
     },
 
+    /** A chat's draft goes to another chat, and nothing stays under the first. */
+    moveDraft (from, to) {
+      const text = this.draft(from)
+      if (!text || from === to) return
+      this.setDraft(to, text)
+      this.setDraft(from, '')
+    },
+
     /** A chat's messages as they were last saved here or read, or null. */
     cached (id) {
       return chats.has(id) ? chats.get(id) : null
