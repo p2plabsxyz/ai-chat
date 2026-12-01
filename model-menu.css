@@ -22,8 +22,8 @@
   height: 28px;
   padding: 0 10px 0 12px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--browser-theme-text-color, #222) 16%, transparent);
-  color: color-mix(in srgb, var(--browser-theme-text-color, #222) 80%, transparent);
+  border: 1px solid transparent;
+  color: color-mix(in srgb, var(--browser-theme-text-color, #222) 75%, transparent);
   font-size: 12.5px;
   font-weight: 500;
   line-height: 1;
@@ -41,7 +41,7 @@
   outline-offset: 2px;
 }
 .model-menu__pill.is-fixed { cursor: default; padding-right: 12px; }
-.model-menu__pill.is-fixed:hover { background: none; color: color-mix(in srgb, var(--browser-theme-text-color, #222) 80%, transparent); }
+.model-menu__pill.is-fixed:hover { background: none; color: color-mix(in srgb, var(--browser-theme-text-color, #222) 75%, transparent); }
 .model-menu__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* A page's own rules could paint the icons otherwise. */
@@ -61,10 +61,10 @@
   overflow-y: auto;
   padding: 4px;
   border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--browser-theme-text-color, #222) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--browser-theme-text-color, #222) 12%, transparent);
   background: var(--browser-theme-background, #fff);
   color: var(--browser-theme-text-color, #222);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
   outline: none;
 }
 .model-menu__list[hidden] { display: none; }
