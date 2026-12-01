@@ -113,7 +113,8 @@
 .ag-step.running::before, .ag-step.asking::before { background: var(--accent); animation: gen-pulse 1s ease-in-out infinite; }
 .ag-step.failed::before, .ag-step.denied::before, .ag-step.refused::before { background: var(--muted); }
 .ag-step.asking { color: var(--text); }
-.ag-answer.stopped .ag-step.running::before, .ag-answer.stopped .ag-step.asking::before { animation: none; background: var(--muted); }
+.ag-answer.stopped .ag-step.running::before, .ag-answer.stopped .ag-step.asking::before,
+.ag-steps.stopped .ag-step.running::before, .ag-steps.stopped .ag-step.asking::before { animation: none; background: var(--muted); }
 .ag-answer.stopped .ag-step.asking { color: var(--muted); }
 .ag-status { font-size: 0.82rem; margin: 2px 0 4px; }
 .ag-status[hidden] { display: none; }
@@ -140,6 +141,11 @@
   white-space: pre-wrap; word-break: break-word; text-align: left;
 }
 .ag-ask-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A file's edit: the lines it takes out and puts in, each marked by its sign too. */
+.ag-ask-diff span { display: block; }
+.ag-ask-diff .del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.ag-ask-diff .add { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.ag-ask-diff .gap { color: var(--muted); }
 .ag-ask-buttons { display: flex; justify-content: flex-end; gap: 0.5rem; }
 .ag-ask-buttons button, .ag-editor-actions button:not(.ag-add), .ag-picker button:not(.ag-add):not(.ag-drive-row), .ag-forget button:not(.ag-add) { font-size: 0.82rem; padding: 0.4rem 0.9rem; border-radius: 6px; cursor: pointer; border: none; }
 .ag-primary { background: var(--accent); color: #fff; font-size: 0.82rem; padding: 0.38rem 0.8rem; border-radius: 6px; cursor: pointer; border: none; }

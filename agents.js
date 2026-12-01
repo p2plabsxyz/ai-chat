@@ -94,6 +94,11 @@ function count (value) {
   return Number.isInteger(value) && value > 0 ? value : 1
 }
 
+// "1 line", "40 lines": how long a note or a file is.
+function counted (value) {
+  return lines(count(value)).replace(/^a line$/, '1 line')
+}
+
 // A file's place in a drive, or its name when it was dropped on the agent.
 function place (step) {
   const path = short(String(step.path || '').replace(/^\//, ''), 48) || 'a file'
@@ -116,6 +121,7 @@ export function stepLine (step) {
   const status = typeof s.status === 'string' ? s.status : 'running'
   const host = short(s.host || s.url, 48) || 'a page'
   const name = short(s.name, 48) || 'a note'
+  const file = short(s.path, 48) || 'a file'
   const n = count(s.lines)
   // What it wants, what it is doing, what it did, and what it could not.
   let wants, doing, did, failed
@@ -172,6 +178,42 @@ export function stepLine (step) {
       did = `Opened ${host}`
       failed = `Could not open ${host}`
       break
+    // A chat's folder (src/llm/folder/tools.js folderStep).
+    case 'files':
+      doing = 'Looking at the folder'
+      did = 'Looked at the folder'
+      failed = 'Could not look at the folder'
+      break
+    case 'read-file':
+      doing = `Reading ${file}`
+      did = `Read ${file}`
+      failed = `Could not read ${file}`
+      break
+    case 'write-file':
+      if (s.mode === 'replace') {
+        wants = `Wants to replace ${file}`
+        doing = `Replacing ${file}`
+        did = `Replaced ${file}`
+        failed = `Could not replace ${file}`
+      } else {
+        wants = `Wants to make ${file}`
+        doing = `Making ${file}`
+        did = `Made ${file}`
+        failed = `Could not make ${file}`
+      }
+      break
+    case 'edit-file':
+      wants = `Wants to change ${file}`
+      doing = `Changing ${file}`
+      did = `Changed ${file}`
+      failed = `Could not change ${file}`
+      break
+    case 'remove-file':
+      wants = `Wants to move ${file} to the Trash`
+      doing = `Moving ${file} to the Trash`
+      did = `Moved ${file} to the Trash`
+      failed = `Could not move ${file} to the Trash`
+      break
     default:
       doing = 'Working'
       did = 'Did a step'
@@ -181,6 +223,8 @@ export function stepLine (step) {
   if (status === 'denied') return `${wants || doing} · ${WORDS.saidNo}`
   // A write that ran without asking, by the person's own "Don't ask".
   if (status === 'done') return s.unasked === true ? `${did} · ${WORDS.notAsked}` : did
+  // A file's change that would change nothing (src/llm/folder/tools.js).
+  if (status === 'failed' && s.error === 'ERR_SAME') return `${file} had that text already`
   if (status === 'failed') return failed
   if (status === 'refused') return 'A step could not run'
   return doing
@@ -188,21 +232,44 @@ export function stepLine (step) {
 
 /**
  * What the person is asked before a change: { title, detail, text, address,
- * replaces, again }. title: the question. text: all of the text that would
- * be written, as it is. address: the whole address of a tab or a page.
- * replaces: a note's text is replaced, said so it is not taken for adding.
+ * replaces, again }, and diff for a file's edit. title: the question. text:
+ * all of the text that would be written, as it is. address: the whole
+ * address of a tab or a page. replaces: a note's or a file's text is
+ * replaced, said so it is not taken for adding. diff: the lines a file's
+ * edit takes out ('-') and puts in ('+'), with some around them (' ').
  */
 export function askWords (ask) {
   const p = ask?.preview && typeof ask.preview === 'object' ? ask.preview : {}
   const out = { title: '', detail: '', text: '', address: '', replaces: false, again: ask?.again === true }
-  if (p.kind === 'note') {
+  if (p.kind === 'file') {
+    const file = short(p.path, 80) || 'a file'
+    const folder = short(p.folder, 60)
+    if (p.mode === 'create') {
+      out.title = `Make ${file}?`
+      out.detail = folder ? `A new file in ${folder}.` : ''
+    } else if (p.mode === 'replace') {
+      out.title = `Replace ${file}?`
+      out.detail = `It has ${counted(p.before)} now and will have ${counted(p.after)}.`
+      out.replaces = true
+      out.flag = 'This replaces everything in the file.'
+    } else if (p.mode === 'edit') {
+      out.title = `Change ${file}?`
+      out.detail = folder ? `In ${folder}.` : ''
+    } else if (p.mode === 'remove') {
+      out.title = `Move ${file} to the Trash?`
+      out.detail = 'You can put it back from the Trash.'
+    } else out.title = 'Allow this step?'
+    if (Array.isArray(p.diff)) out.diff = p.diff.filter((line) => typeof line === 'string')
+    else if (typeof p.text === 'string') out.text = p.text
+  } else if (p.kind === 'note') {
     const name = short(p.name, 80) || 'a note'
     out.text = typeof p.text === 'string' ? p.text : ''
     if (p.mode === 'create') out.title = `Make the note ${name}?`
     else if (p.mode === 'replace') {
       out.title = `Replace the note ${name}?`
-      out.detail = `It has ${lines(count(p.before)).replace(/^a line$/, '1 line')} now and will have ${lines(count(p.after)).replace(/^a line$/, '1 line')}.`
+      out.detail = `It has ${counted(p.before)} now and will have ${counted(p.after)}.`
       out.replaces = true
+      out.flag = 'This replaces everything in the note.'
     } else out.title = `Add ${lines(count(p.lines))} to ${name}?`
   } else if (p.kind === 'tab') {
     out.title = 'Open this in a new tab?'

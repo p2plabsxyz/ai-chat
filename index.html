@@ -460,6 +460,10 @@
       #attach-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 6px 0 2px; max-height: 148px; overflow-y: auto; }
       #attach-list[hidden] { display: none; }
       #attach-list .file-preview { padding-right: 4px; background: var(--chat-bg); }
+      /* The folder this chat may work in (folder-ui.js). */
+      #folder-list { display: flex; padding: 6px 6px 0 2px; }
+      #folder-list[hidden] { display: none; }
+      #folder-list .file-preview { padding-right: 4px; background: var(--chat-bg); }
       #attach-list .file-preview.picture { padding: 0; background: none; }
       #attach-list .file-preview img { width: 52px; height: 52px; object-fit: cover; }
       .file-chip-remove {
@@ -589,8 +593,9 @@
       }
       #incognito-note[hidden] { display: none; }
       #incognito-btn[aria-pressed="true"],
+      #folder-btn[aria-pressed="true"],
       #web-btn[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-      #web-btn[hidden], #incognito-btn[hidden], .mic-btn[hidden], #voice-btn[hidden] { display: none; }
+      #web-btn[hidden], #incognito-btn[hidden], #folder-btn[hidden], .mic-btn[hidden], #voice-btn[hidden] { display: none; }
       /* The microphone while it listens: a ring that follows how loud the
          person is, then a pulse while their words are written down. */
       .mic-btn { position: relative; }
@@ -821,11 +826,15 @@
           </button>
           <div id="composer-status" class="composer-status" role="status" aria-live="polite" hidden></div>
           <div id="composer">
+            <div id="folder-list" aria-label="Folder for this chat" hidden></div>
             <div id="attach-list" aria-label="Attached files" hidden></div>
             <textarea id="promptBox" rows="1" placeholder="Search or chat&#x2026;" aria-label="Message"></textarea>
             <div id="composer-bar">
               <button type="button" id="attach-btn" class="icon-btn" aria-label="Attach files" title="Attach pictures, PDFs, text or Office files">
                 <span class="icon" style="--icon: url(./assets/svg/paperclip.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="folder-btn" class="icon-btn" aria-pressed="false" aria-label="Choose a folder" title="Choose a folder AI Chat may read and change, for this chat" hidden>
+                <span class="icon" style="--icon: url(./assets/svg/folder.svg); width: 17px; height: 17px"></span>
               </button>
               <button type="button" id="web-btn" class="icon-btn" aria-pressed="true" aria-label="Search the web" title="Search the web: on" hidden>
                 <span class="icon" style="--icon: url(./assets/svg/globe.svg); width: 17px; height: 17px"></span>

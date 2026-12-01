@@ -24,6 +24,7 @@ import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
 import { isAiOff } from './ai-off.js';
 import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
+import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initFolder, offerFolder, openFolderStream, showFolder, usedFolder } from './folder-ui.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -163,6 +164,8 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
   if (!currentSessionId) startNewSession();
   showDraft(loadDraft(currentSessionId));
   updateSendButton();
+  initFolder({ chat: () => currentSessionId, builtin: () => modelMenu.builtin, say });
+  showFolder(currentSessionId);
 
   await loadSidebar();
   await modelInfoReady;
@@ -373,6 +376,8 @@ function messageRecord(m) {
   if (m._map) rec.map = m._map;
   // What the model did not see of its files, said under it.
   if (m._filesNote) rec.filesNote = m._filesNote;
+  // The steps it took in the chat's folder.
+  if (m._folderSteps?.length) rec.steps = m._folderSteps;
   return rec;
 }
 
@@ -403,6 +408,7 @@ async function refreshModelInfo() {
   modelInfo = info && typeof info === 'object' ? info : null;
   visionSupported = !!modelInfo?.vision;
   updateWelcome();
+  showFolder(currentSessionId);
 }
 
 // Whether a question may go to another device: where the route goes, or
@@ -541,8 +547,10 @@ function startNewSession({ incognito: on = false } = {}) {
       if (waiting.files.length || draft) carry = { files: waiting.files, draft };
     }
   }
-  if (isIncognito(left)) shelf.drop(left);
-  else if (empty && left) saveDraft(left, '');
+  if (isIncognito(left)) {
+    shelf.drop(left);
+    forgetFolder(left);
+  } else if (empty && left) saveDraft(left, '');
   setIncognito(on);
   currentSessionId = (on ? INCOGNITO : '') + genSessionId();
   if (!on) store.setCurrent(currentSessionId);
@@ -553,6 +561,7 @@ function startNewSession({ incognito: on = false } = {}) {
   if (carry) saveDraft(currentSessionId, carry.draft);
   showWelcome(true);
   highlightActiveSession(null);
+  showFolder(currentSessionId);
 }
 
 // A new chat: four things to ask, picked at random, and where chats go.
@@ -748,6 +757,7 @@ async function loadSession(sessionId) {
     if (run && isIncognito(run.sessionId)) stopAnswer();
     setIncognito(false);
     shelf.drop(left);
+    forgetFolder(left);
   } else {
     leaveChat();
   }
@@ -756,6 +766,7 @@ async function loadSession(sessionId) {
   showWelcome(false);
   draw();
   enterChat(sessionId);
+  showFolder(sessionId);
   highlightActiveSession(sessionId);
   toBottom();
   if (fromMemory) saveMessages();
@@ -1445,6 +1456,10 @@ async function send(given, { voice = false } = {}) {
   sending = true;
   const chat = currentSessionId;
   try {
+    // A folder named in it: PeerSky asks the person first, in its own
+    // dialog, while their click or key press still counts.
+    await offerFolder(fromBox ? promptBox.value : given, chat);
+    if (currentSessionId !== chat) return;
     // Files still being read go with it once they are. A chat left
     // meanwhile keeps its message and files in its own box (leaveChat).
     if (pending.some(f => f.status === 'reading')) {
@@ -1599,6 +1614,10 @@ function addMessage(role, content, save = true, route = null, attached = null, w
     if (media) showMedia(div, media);
     if (extra?.stopped === 'repeat' || extra?.stopped === 'stop') setStopped(div, extra.stopped);
     if (extra?.map) showKeptMap(div, extra.map);
+    if (Array.isArray(extra?.steps) && extra.steps.length) {
+      drawFolderSteps(div, extra.steps);
+      endFolder(div);
+    }
   }
   messagesEl.appendChild(div);
   followDown();
@@ -2233,6 +2252,9 @@ async function runInference() {
 
   const builtin = modelMenu.builtin;
   const model   = modelMenu.value;
+  // A chat with a folder: the model works in it with its tools, asking the
+  // person before each change, and the web is not searched.
+  const folder  = builtin ? folderFor(sessionId) : null;
   // A question with files is searched only when it asks for something on
   // the web about them, such as a paper's PDF: the model sees the files and
   // decides, and writes the search words from them (the AI mesh's
@@ -2255,13 +2277,13 @@ async function runInference() {
   const spoken = [...chat].reverse().find(m => m.dataset.role === 'user')?._voice === true;
   // With the globe on, the question goes as a web search: PeerSky's model
   // decides whether the web would help, and searches only then.
-  const search  = web && searchAvailable() && !fresh && !askFirst && !spoken;
+  const search  = web && searchAvailable() && !fresh && !askFirst && !spoken && !folder;
   // With it off, a question that clearly needs the web (news, weather,
   // prices...) turns it on: PeerSky decides strictly (the AI mesh's
   // webSearch strict).
-  const auto    = !search && searchAvailable() && !fresh && !askFirst;
+  const auto    = !search && searchAvailable() && !fresh && !askFirst && !folder;
   // With files, the globe on or off: searched only if the model says so.
-  const fileSearch = fresh && searchAvailable() && !askFirst && !spoken;
+  const fileSearch = fresh && searchAvailable() && !askFirst && !spoken && !folder;
   me.msgEl = addMessage('assistant', '', false);
   const msgEl  = me.msgEl;
   const bubble = msgEl.querySelector('.msg-bubble');
@@ -2466,7 +2488,7 @@ async function runInference() {
     const helpOnly = ask?.help === true && !asksRecent(question) && (!pointsBack(question) || HOW_TO.test(question));
     // Nor a question about the pages it links to: an old answer about
     // another page found its way into a summary.
-    const linkOnly = !made && hasLinks(question) && typeof window._llmBridge?.readLinks === 'function';
+    const linkOnly = !made && !folder && hasLinks(question) && typeof window._llmBridge?.readLinks === 'function';
     // A question about the past is answered from memory: that is its step
     // while memory is read, and until the words come when memory had it.
     // A question about the person ("what's my dog's name?") is answered from
@@ -2516,7 +2538,7 @@ async function runInference() {
     // of a search for its words (read.js). With the globe off, a link needs
     // the web as news or weather does: it is read, and the globe goes on.
     let linked = null;
-    if (!made && hasLinks(question) && typeof window._llmBridge?.readLinks === 'function') {
+    if (linkOnly) {
       if (!(search || auto || fileSearch)) {
         assistantContent = NEEDS_WEB;
         made = true;
@@ -2565,6 +2587,8 @@ async function runInference() {
       // Files, pictures and what memory keeps stay on the person's own
       // devices: PeerSky never sends such a question to the public mesh.
       if (keepsOwn({ files: request.files, memory: !!memCtx && !request.lean })) args.private = true;
+      // So does a chat that worked in a folder: its answers tell of the files.
+      if (usedFolder(chat)) args.private = true;
       // The question this one replies to: with the globe off, a reply
       // naming a place is searched as "plan a day hike near Pune" would be.
       if (answering && webAsk) args.about = turns.before.slice(0, 400);
@@ -2573,7 +2597,7 @@ async function runInference() {
         args.pages = linked.pages;
         args.unread = linked.unread;
       }
-      const opening = openChatStream(args, webAsk || !!linked);
+      const opening = folder ? openFolderStream({ chat: sessionId, messages: args.messages, model }) : openChatStream(args, webAsk || !!linked);
       // Stopped before PeerSky handed the stream over: close it when it does.
       opening.then(s => { if (controller.signal.aborted) s.close(); }, () => {});
       stream = await untilStop(opening, controller.signal);
@@ -2582,6 +2606,28 @@ async function runInference() {
       const step = await untilStop(stream.next(), controller.signal);
       if (!step || step.done) break;
       const chunk = typeof step.value === 'string' ? { content: step.value } : (step.value || {});
+      // In a folder: the steps it takes, and the card that asks before a
+      // change (folder-ui.js). What it wrote before a step is not its answer.
+      if (folder && chunk.folder && typeof chunk.folder === 'object') {
+        const event = chunk.folder;
+        if (event.turn || event.step || event.retry) {
+          assistantContent = '';
+          checkedAt = 0;
+          if (started) {
+            started = false;
+            setBubble(bubble, '');
+            bubble.appendChild(thinking);
+          }
+        }
+        if (event.step) me.phase = 'writing';
+        if (event.done) assistantContent = String(event.done.content || '');
+        stepWords = folderEvent(msgEl, event, stream.run);
+        showThinking();
+        hideSlow();
+        if (!event.ask) armSlow(SLOW_AFTER);
+        if (sessionId === currentSessionId) followDown();
+        continue;
+      }
       // A web search's steps come first, then its sources, then the answer.
       // Until the answer itself comes, a message sent now starts it over.
       if (chunk.search && typeof chunk.search === 'object') {
@@ -2783,6 +2829,7 @@ async function runInference() {
     hideSlow();
     showDevices('');
     endLive();
+    if (folder) endFolder(msgEl);
     if (run === me) run = null;
     setInferBadge(sessionId, false);
     if (me.reason === 'restart') {

@@ -14,6 +14,7 @@ import { liveMarkdown, patchChildren, renderMarkdown } from './markdown.js';
 import { followList } from './queue.js';
 import { cleanRoute, routeLabel, waitText } from './route.js';
 import { readFile } from './files.js';
+import { askCard as sharedAskCard } from './ask-card.js';
 import { cleanName } from './attachments.js';
 import { store } from './store.js';
 import { copyButton, copyText, editAction, errorText, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
@@ -21,7 +22,7 @@ import { createDictation, joinWords } from './dictation.js';
 import { createVoiceMode } from './voice-mode.js';
 import { isAiOff } from './ai-off.js';
 import {
-  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, askWords, blankAgent, deniedNote, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatId,
+  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, deniedNote, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatId,
   saveProblem, short, sideChats, stepLine
 } from './agents.js';
 
@@ -391,47 +392,19 @@ function keptAnswer(agent, record, { pending = false, running = false } = {}) {
   return msg;
 }
 
-// The card that asks before a change. Allow and Don't allow are its only
-// ways out, and nothing but a click or a key press on them answers.
+// The card that asks before a change (ask-card.js), answered for this run.
 function askCard(entry, ask) {
-  const words = askWords(ask);
-  const card = el('div', 'ag-ask' + (words.replaces ? ' replaces' : ''));
-  card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', words.title);
-  card.appendChild(el('div', 'ag-ask-title', words.title));
-  if (words.replaces) card.appendChild(el('div', 'ag-ask-flag', 'This replaces everything in the note.'));
-  if (words.detail) card.appendChild(el('div', 'ag-ask-detail', words.detail));
-  if (words.again) card.appendChild(el('div', 'ag-ask-detail ag-ask-again', WORDS.again));
-  if (words.address) card.appendChild(el('div', 'ag-ask-address', words.address));
-  if (words.text) {
-    const text = el('pre', 'ag-ask-text', words.text);
-    text.tabIndex = 0;
-    text.setAttribute('aria-label', 'The text');
-    card.appendChild(text);
-  }
-  const row = el('div', 'ag-ask-buttons');
-  const answer = (allow) => {
-    if (entry.ask !== ask) return;
-    entry.ask = null;
-    const hadFocus = card.contains(document.activeElement);
-    card.remove();
-    Promise.resolve(api.answer(entry.run, ask.id, allow)).catch(() => {});
-    // The keyboard goes back to the message box.
-    if (hadFocus && open?.chatId === entry.chatId) promptBox.focus();
-    drawSidebar();
-  };
-  const no = button('btn-cancel', WORDS.deny, () => answer(false));
-  const yes = button('ag-primary', WORDS.allow, () => answer(true));
-  row.append(no, yes);
-  card.appendChild(row);
-  card._no = no;
-  // Someone who starts typing while the focus is on the card means the
-  // message box: the first letter takes the focus there. Space and Enter
-  // stay the buttons' own.
-  card.addEventListener('keydown', (e) => {
-    if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && e.target !== card.querySelector('.ag-ask-text')) promptBox.focus();
+  return sharedAskCard(ask, {
+    typeTo: () => promptBox,
+    onAnswer: (allow, hadFocus) => {
+      if (entry.ask !== ask) return false;
+      entry.ask = null;
+      Promise.resolve(api.answer(entry.run, ask.id, allow)).catch(() => {});
+      // The keyboard goes back to the message box.
+      if (hadFocus && open?.chatId === entry.chatId) promptBox.focus();
+      drawSidebar();
+    }
   });
-  return card;
 }
 
 // ── A run ──────────────────────────────────────────────────────────────

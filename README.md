@@ -20,4 +20,6 @@ With a voice and a picture model from Settings > AI / LLMs, you can talk to it i
 
 Agents are helpers you make for a job you come back to, like keeping a reading list. An agent keeps its instructions, reads the notes, files and links you give it, and can search the web, read pages, read and write your P2PMD notes and open tabs. It asks before it changes anything, with the whole change on screen, and it runs on your own devices only. Share one as an invite; it never carries memory, notes, files or chats. Its messages have what AI Chat's own have under them, Copy, Edit, Retry and Read aloud, and you can talk with it in voice mode. Retry asks it for a better answer, with what it found the first time.
 
+On the desktop, a chat can work in a folder on your computer: name it in a message or choose it with the folder button, and PeerSky asks you first. It reads the folder's text files, and asks again before it makes, changes or removes one, with the change on screen. A removed file goes to the Trash.
+
 Docs: https://github.com/p2plabsxyz/peersky-browser/blob/main/docs/LLM.md
