@@ -9,23 +9,13 @@
 // (src/llm/site-server.js guardPreviews). Open in new window serves the site
 // on this computer only, and nothing is published without a click.
 
-import { PREVIEW_CSP, SITE_TYPES, siteDocument, siteFolder, siteOf, sitePageTitle } from './site.js';
+import { PREVIEW_CSP, SITE_TYPES, siteDocument, siteFolder, siteOf, sitePageTitle, siteRecord } from './site.js';
 import { STORAGE_SHIM, publish } from '../peerpad/share.js';
+import { copyText } from './msg-actions.js';
 
 // The drive AI Chat's sites go to on Hyper, each in a folder named by its title.
 export const SITE_DRIVE = 'ai-chat-sites';
 const PROTOCOL_KEY = 'peersky:ai-chat:site-protocol';
-const MAX_LINKS = 6;
-const LINK = /^(?:hyper|ipfs):\/\/[^\s"<>]{1,400}$/;
-
-/** What a chat keeps of a message's site: the links it was published to. */
-export function siteRecord(value) {
-  const links = (Array.isArray(value?.links) ? value.links : [])
-    .filter(l => typeof l?.url === 'string' && LINK.test(l.url))
-    .slice(-MAX_LINKS)
-    .map(l => ({ url: l.url, title: typeof l.title === 'string' ? l.title.slice(0, 120) : '' }));
-  return links.length ? { links } : null;
-}
 
 function savedProtocol() {
   try { return localStorage.getItem(PROTOCOL_KEY) === 'ipfs' ? 'ipfs' : 'hyper'; } catch { return 'hyper'; }
@@ -48,8 +38,14 @@ function button(text, className = 'msg-media-btn') {
  * Shows the card for the site in `answer` under msgEl's bubble, or takes it
  * away when the answer holds none. `saved` is what the chat kept of it
  * (siteRecord). onSaved runs when a publish adds a link, to keep the chat.
+ * AI Chat's own chats and agent chats show the same card.
  */
-export function showSite(msgEl, answer, saved = null, { onSaved = () => {}, copy = () => {}, openSite = null } = {}) {
+export function showSite(msgEl, answer, saved = null, {
+  onSaved = () => {},
+  copy = copyText,
+  // Open in new window: PeerSky serves it on this computer (src/llm/site-server.js).
+  openSite = typeof window._llmBridge?.openSite === 'function' ? (site) => window._llmBridge.openSite(site) : null
+} = {}) {
   const site = siteOf(answer);
   msgEl.querySelector('.msg-site')?.remove();
   msgEl._site = site ? siteRecord(saved) : null;

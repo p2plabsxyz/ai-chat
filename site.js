@@ -1,9 +1,11 @@
 // A site in an answer: a whole page a model wrote in an ```html block, with
 // the CSS and JavaScript files it named beside it. AI Chat shows it under
-// the answer (site-card.js) with a preview, Open in new window and Publish.
-// The site is read from the answer each time, so a chat kept and opened
-// again shows it as it was. The phone has a copy of this file (app/ai/
-// site.mjs there), so a site reads the same on both.
+// the answer (site-card.js) with a preview, Open in new window and Publish,
+// in its own chats and in an agent's. PeerSky reads it too: to tell an
+// agent how to write one (src/llm/agents/run.js) and to keep the links a
+// site was published to. The site is read from the answer each time, so a
+// chat kept and opened again shows it as it was. The phone has a copy of
+// this file (app/ai/site.mjs there), so a site reads the same on both.
 //
 // What a model writes is checked as anything from outside: a file's name is
 // a plain path inside the site, of a few kinds of text, and a site has a
@@ -200,6 +202,17 @@ export function siteDocument(site, { head = '' } = {}) {
   return doctype ? doctype[0] + first + html.slice(doctype[0].length) : first + html;
 }
 
+// What a chat keeps of a message's site: the links it was published to.
+const MAX_LINKS = 6;
+const LINK = /^(?:hyper|ipfs):\/\/[^\s"<>]{1,400}$/;
+export function siteRecord(value) {
+  const links = (Array.isArray(value?.links) ? value.links : [])
+    .filter(l => typeof l?.url === 'string' && LINK.test(l.url))
+    .slice(-MAX_LINKS)
+    .map(l => ({ url: l.url, title: typeof l.title === 'string' ? l.title.slice(0, 120) : '' }));
+  return links.length ? { links } : null;
+}
+
 /** The page's own <title>, offered as the title to publish it with. */
 export function sitePageTitle(site) {
   const page = site.files.find(f => f.path === site.entry)?.text || '';
@@ -238,3 +251,5 @@ export const SITE_MAX_TOKENS = 4096;
 export const SITE_RULES = 'When you make a site or web page, AI Chat shows it under your answer with a live preview, a button to open it in its own window and one to publish it to Hyper or IPFS. So never say you cannot make, host or show a site. ' +
   'Write the whole site in one ```html code block: a complete index.html with its CSS in a <style> tag and its JavaScript in a <script> tag. Only when it truly needs more files, give each its own code block with its file name on the line before it, such as style.css or script.js. ' +
   'Load nothing from other sites: no CDN, web fonts or pictures from the web. Use emoji, CSS and inline SVG for pictures. Write every part in full, with no placeholders.';
+// And told to an agent, which may write notes: the site shows only in its answer.
+export const AGENT_SITE_RULES = `${SITE_RULES} Put the site in your answer itself, not in a note, unless the person asks for a note.`;

@@ -6,7 +6,8 @@
 // An agent's chat has the panel to itself: its own messages and message
 // box, beside AI Chat's own (llm-chat.js), which is hidden meanwhile and
 // carries on as it was. Its messages have what AI Chat's own have under
-// them (msg-actions.js), and its box the microphone and voice mode.
+// them (msg-actions.js), a site in an answer shows with the same card
+// (site-card.js), and its box has the microphone and voice mode.
 // Everything a model or a page wrote is drawn as text (markdown.js builds
 // nodes, never HTML).
 
@@ -21,6 +22,7 @@ import { copyButton, copyText, editAction, errorText, readAloudButton, retryButt
 import { createDictation, joinWords } from './dictation.js';
 import { createVoiceMode } from './voice-mode.js';
 import { isAiOff } from './ai-off.js';
+import { showSite } from './site-card.js';
 import {
   EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, deniedNote, draftKey, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatDraft, newChatId,
   saveProblem, short, sideChats, stepLine
@@ -373,6 +375,14 @@ function memoryNote(msg, devices) {
   if (text) msg.role.after(el('div', 'web-note memory-note', text));
 }
 
+// A site in an answer: the card AI Chat's own answers have (site-card.js),
+// with the links it was published to, which PeerSky keeps with the chat.
+function siteCard(msg, agentId, chatId, saved = null) {
+  showSite(msg.el, msg.text, saved, {
+    onSaved: () => Promise.resolve(api.saveSite(agentId, chatId, placeOf(msg.el), msg.el._site)).catch(() => {})
+  });
+}
+
 // A kept answer, drawn from the chat's record.
 function keptAnswer(agent, record, { pending = false, running = false } = {}) {
   const msg = answerMessage(agent);
@@ -598,6 +608,7 @@ function onEvent(entry, event) {
     msg.setSteps(Array.isArray(event.done.steps) ? event.done.steps : msg.steps);
     msg.setText(event.done.content || '');
     if (!event.done.content) msg.setError('No answer');
+    else siteCard(msg, entry.agentId, entry.chatId);
     if (event.done.finish === 'steps') msg.setNote(`It stopped after ${msg.steps.length} steps.`);
     else if (deniedNote(msg.steps)) msg.setNote(deniedNote(msg.steps));
   }
@@ -699,6 +710,7 @@ async function enter(agentId, chatId = null) {
         const last = i === records.length - 1;
         const msg = keptAnswer(agent, record, { pending: last && kept.pending === true, running: last && kept.running === true });
         msg.el._msg = msg;
+        if (!record.stopped) siteCard(msg, agentId, id, record.site);
         box.appendChild(msg.el);
       }
     });

@@ -332,12 +332,8 @@ async function showKeptMap(msgEl, value) {
 // The card for a site in an answer (site-card.js), with the links it was
 // published to, which the chat keeps.
 function showSiteOf(msgEl, answer, saved = null) {
-  showSite(msgEl, answer, saved, {
-    copy: copyText,
-    openSite: typeof window._llmBridge?.openSite === 'function' ? (site) => window._llmBridge.openSite(site) : null,
-    // Shown, it is in the chat on screen.
-    onSaved: () => { if (msgEl.isConnected) saveMessages(); }
-  });
+  // Shown, it is in the chat on screen.
+  showSite(msgEl, answer, saved, { onSaved: () => { if (msgEl.isConnected) saveMessages(); } });
 }
 
 // The answer to an ask for a picture or audio that no model here can make,
