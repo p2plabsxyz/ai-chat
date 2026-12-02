@@ -427,7 +427,14 @@
         font-family: var(--font); font-size: 0.94rem; line-height: 1.5; min-height: 6.5em;
       }
       .msg-edit-textarea:focus { outline: none; border-color: color-mix(in srgb, var(--text) 28%, transparent); }
-      .msg-edit-btns { display: flex; gap: 6px; justify-content: flex-end; }
+      .msg-edit-btns { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+      /* Expand by a message box, with its other controls: a tall box for
+         long words, and back. Shown in the edit box, and in the message
+         box once its words fill it (msg-actions.js growingBox). */
+      .box-expand[hidden] { display: none; }
+      .msg-edit-btns .box-expand { margin-right: auto; }
+      #composer-bar .box-expand, .ag-composer .box-expand { width: 32px; height: 32px; border-radius: 999px; }
+      .msg-edit-textarea.big, #promptBox.big, .ag-prompt.big { height: 60vh; max-height: none; }
       /* A long message of the person's shows its first lines, fading out,
          until Read more (msg-actions.js foldLong). */
       .msg-bubble.msg-collapsed {

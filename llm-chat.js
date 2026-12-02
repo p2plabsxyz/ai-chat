@@ -10,7 +10,7 @@ import { followList, phaseAfter, whenSent } from './queue.js';
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { speechLang } from './voice.js';
-import { cannotText, copyButton, copyText, editAction, errorText, foldLong, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { cannotText, copyButton, copyText, editAction, errorText, foldLong, growingBox, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
 import { createDictation, joinWords } from './dictation.js';
 import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, putMedia, seconds } from './media.js';
 import { store } from './store.js';
@@ -111,6 +111,10 @@ const incognitoNote = document.getElementById('incognito-note');
 const webBtn        = document.getElementById('web-btn');
 const micBtn        = document.getElementById('mic-btn');
 const voiceBtn      = document.getElementById('voice-btn');
+// The message box is as tall as its words, up to a limit, with Expand
+// once they fill it (msg-actions.js).
+const promptSize    = growingBox(promptBox);
+micBtn.before(promptSize.button);
 
 // The model menu at the bottom left of the message box (model-menu.js).
 const modelMenu = createModelMenu({
@@ -482,7 +486,7 @@ function saveDraft(sid, text) {
 
 function showDraft(text) {
   promptBox.value = text || '';
-  autoResize();
+  promptSize.fit();
   updateSendButton();
 }
 
@@ -919,7 +923,7 @@ const dictation = createDictation({
       return;
     }
     promptBox.value = joinWords(promptBox.value, words);
-    autoResize();
+    promptSize.fit();
     updateSendButton();
     saveDraft(currentSessionId, promptBox.value);
     promptBox.focus();
@@ -1042,7 +1046,7 @@ promptBox.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 promptBox.addEventListener('input', () => {
-  autoResize();
+  promptSize.fit();
   updateSendButton();
   saveDraft(currentSessionId, promptBox.value);
 });
@@ -1443,23 +1447,18 @@ function drawChips() {
   attachList.hidden = pending.length === 0;
 }
 
-// The message box is as tall as its text, up to a limit. A tab restored
-// in the background has no width yet: measured then, the box came out 160
-// pixels tall, and stayed so until a reload. It is not measured while it
-// has no width, and is measured again whenever its width changes (the tab
-// comes into view, the window or the chat list changes size).
-function autoResize() {
-  if (!promptBox.clientWidth) return;
-  promptBox.style.height = 'auto';
-  promptBox.style.height = Math.min(promptBox.scrollHeight, 160) + 'px';
-}
+// A tab restored in the background has no width yet: measured then, the
+// message box came out 160 pixels tall, and stayed so until a reload. It is
+// not measured while it has no width (growingBox), and is measured again
+// whenever its width changes (the tab comes into view, the window or the
+// chat list changes size).
 let promptWidth = 0;
 if (typeof ResizeObserver === 'function') {
   new ResizeObserver(() => {
     const width = promptBox.clientWidth;
     if (width === promptWidth) return;
     promptWidth = width;
-    autoResize();
+    promptSize.fit();
   }).observe(promptBox);
 }
 
@@ -1500,7 +1499,7 @@ async function send(given, { voice = false } = {}) {
     if (run && run.sessionId !== currentSessionId) return;
     if (fromBox) {
       promptBox.value = '';
-      autoResize();
+      promptSize.set(false);
       saveDraft(chat, '');
     }
     pending = [];

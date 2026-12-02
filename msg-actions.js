@@ -1,7 +1,8 @@
 // What a message has under it, in AI Chat's own chats (llm-chat.js) and in
 // an agent's (agents-ui.js) alike: Read more on a long one of the person's,
 // Copy, Edit and its box, Retry, and Read aloud with the voice from
-// Settings. Speaking a message into the box is dictation.js.
+// Settings. The message boxes grow with their words and expand
+// (growingBox). Speaking a message into the box is dictation.js.
 
 import { Player, speechLang } from './voice.js';
 
@@ -138,9 +139,48 @@ function showFold(bubble, more) {
 }
 
 /**
- * Edit under a message, and the box it opens with Send and Cancel.
- * text() gives the words to start from; send(words) is Send, with the box
- * still open: it closes the box (close()) once it takes the words.
+ * A message box as tall as its words, up to `max` pixels, and its Expand
+ * (to go with its other controls) for a tall box, and Collapse back.
+ * always: Expand shows with any words (the edit box); else only once they
+ * fill the box. fit() after the words change, set(false) once they are sent.
+ */
+export function growingBox(box, { max = 160, always = false } = {}) {
+  const button = actionButton('./assets/svg/arrows-angle-expand.svg', 'Expand');
+  button.classList.add('box-expand');
+  button.hidden = !always;
+  const fit = () => {
+    const big = box.classList.contains('big');
+    // Tall by its CSS. A box with no width yet (a tab restored in the
+    // background) is measured once it has one.
+    if (big) box.style.height = '';
+    else if (box.clientWidth) {
+      box.style.height = 'auto';
+      box.style.height = Math.min(box.scrollHeight, max) + 'px';
+    }
+    button.hidden = !(always || big || box.scrollHeight > max);
+  };
+  const set = (big) => {
+    box.classList.toggle('big', big);
+    const label = big ? 'Collapse' : 'Expand';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.querySelector('.icon').style.setProperty('--icon', `url(./assets/svg/arrows-angle-${big ? 'contract' : 'expand'}.svg)`);
+    fit();
+  };
+  // The box's own controls stay in view as it grows.
+  button.addEventListener('click', () => {
+    set(!box.classList.contains('big'));
+    box.focus();
+    button.scrollIntoView({ block: 'nearest' });
+  });
+  return { button, fit, set };
+}
+
+/**
+ * Edit under a message, and the box it opens with Send and Cancel. The box
+ * grows with the words and expands (growingBox). text() gives the words to
+ * start from; send(words) is Send, with the box still open: it closes the
+ * box (close()) once it takes the words.
  */
 export function editAction(text, send) {
   const area = document.createElement('div');
@@ -148,6 +188,8 @@ export function editAction(text, send) {
   const box = document.createElement('textarea');
   box.className = 'msg-edit-textarea';
   box.setAttribute('aria-label', 'Edit message');
+  const size = growingBox(box, { max: 320, always: true });
+  box.addEventListener('input', size.fit);
   const buttons = document.createElement('div');
   buttons.className = 'msg-edit-btns';
   const sendBtn = document.createElement('button');
@@ -156,13 +198,21 @@ export function editAction(text, send) {
   const cancelBtn = document.createElement('button');
   cancelBtn.className = 'msg-edit-cancel';
   cancelBtn.textContent = 'Cancel';
-  const close = () => area.classList.remove('open');
+  const close = () => {
+    area.classList.remove('open');
+    size.set(false);
+  };
   cancelBtn.addEventListener('click', close);
   sendBtn.addEventListener('click', () => send(box.value.trim()));
-  buttons.append(sendBtn, cancelBtn);
+  buttons.append(size.button, sendBtn, cancelBtn);
   area.append(box, buttons);
   const button = actionButton('./assets/svg/edit.svg', 'Edit');
-  button.addEventListener('click', () => { box.value = text(); area.classList.add('open'); box.focus(); });
+  button.addEventListener('click', () => {
+    box.value = text();
+    area.classList.add('open');
+    size.fit();
+    box.focus();
+  });
   return { button, area, close };
 }
 

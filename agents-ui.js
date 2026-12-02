@@ -18,7 +18,7 @@ import { readFile } from './files.js';
 import { askCard as sharedAskCard } from './ask-card.js';
 import { cleanName } from './attachments.js';
 import { store } from './store.js';
-import { copyButton, copyText, editAction, errorText, foldLong, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { copyButton, copyText, editAction, errorText, foldLong, growingBox, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
 import { createDictation, joinWords } from './dictation.js';
 import { createVoiceMode } from './voice-mode.js';
 import { isAiOff } from './ai-off.js';
@@ -145,7 +145,9 @@ const voiceBtn = button('icon-btn', '', () => {
 }, { label: 'Voice mode', title: 'Voice mode: talk with this agent' });
 voiceBtn.appendChild(icon('soundwave', 17));
 voiceBtn.hidden = !voiceBridge();
-composer.append(promptBox, micBtn, voiceBtn, sendBtn);
+// As tall as its words, up to a limit, with Expand once they fill it.
+const promptSize = growingBox(promptBox);
+composer.append(promptBox, promptSize.button, micBtn, voiceBtn, sendBtn);
 const jumpBtn = button('jump-btn', '', null, { label: 'Jump to latest' });
 jumpBtn.hidden = true;
 jumpBtn.appendChild(icon('arrow-down', 16));
@@ -164,7 +166,7 @@ const { down: followDown, toBottom } = followList(messagesHost, { jump: jumpBtn 
 promptBox.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
-promptBox.addEventListener('input', () => { resize(); updateSend(); keepDraft(); });
+promptBox.addEventListener('input', () => { promptSize.fit(); updateSend(); keepDraft(); });
 
 // Each agent chat's message box keeps its own draft, the way AI Chat's own
 // chats do (store.js: kept by PeerSky, sealed), whatever is opened between.
@@ -182,7 +184,7 @@ const dictation = createDictation({
     if (!chat) return;
     if (open?.chatId === chat && !editor) {
       promptBox.value = joinWords(promptBox.value, words);
-      resize();
+      promptSize.fit();
       updateSend();
       keepDraft();
       promptBox.focus();
@@ -212,11 +214,6 @@ const voiceMode = createVoiceMode({
   setTap: (tap) => { voiceTap = tap; },
   say
 });
-
-function resize() {
-  promptBox.style.height = 'auto';
-  promptBox.style.height = Math.min(promptBox.scrollHeight, 160) + 'px';
-}
 
 function updateSend() {
   const stop = live.has(open?.chatId) && !promptBox.value.trim();
@@ -445,7 +442,7 @@ async function send(given, { resume = false, again = null, voice = false } = {})
   // Sent from the box: it is empty now, and so is this chat's draft.
   if (typeof given !== 'string') {
     promptBox.value = '';
-    resize();
+    promptSize.set(false);
     store.setDraft(draftKey(fresh, chatId), '');
   }
   // No longer the new chat waiting for this agent.
@@ -503,7 +500,7 @@ async function send(given, { resume = false, again = null, voice = false } = {})
         if (!known.has(chatId) && !fresh.has(agentId)) fresh.set(agentId, chatId);
         const key = draftKey(fresh, chatId);
         if (!store.draft(key)) store.setDraft(key, text);
-        if (open?.chatId === chatId && !editor && !promptBox.value) { promptBox.value = text; resize(); }
+        if (open?.chatId === chatId && !editor && !promptBox.value) { promptBox.value = text; promptSize.fit(); }
       }
       throw err;
     }
@@ -654,7 +651,7 @@ function welcome(agent) {
     for (const starter of agent.starters) {
       const card = button('start-card', '', () => {
         promptBox.value = starter + (/[.?!]$/.test(starter) ? '' : ' ');
-        resize();
+        promptSize.fit();
         updateSend();
         keepDraft();
         promptBox.focus();
@@ -700,7 +697,7 @@ async function enter(agentId, chatId = null) {
   body.replaceChildren(messagesHost, form);
   promptBox.placeholder = `Message ${agent.name}…`;
   promptBox.value = store.draft(draftKey(fresh, id));
-  resize();
+  promptSize.fit();
   const running = live.get(open.chatId);
   if (running) {
     messagesHost.replaceChildren(running.box);
