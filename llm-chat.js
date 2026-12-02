@@ -23,6 +23,7 @@ import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
 import { isAiOff } from './ai-off.js';
+import { needsModel } from './app-welcome.js';
 import { SITE_MAX_TOKENS, SITE_RULES, asksForSite } from './site.js';
 import { showSite } from './site-card.js';
 import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
@@ -181,7 +182,28 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
 
   await loadSidebar();
   await modelInfoReady;
+  await askFromHome();
 })();
+
+// A question from PeerSky's home page, typed in its Local AI bar as on the
+// phone: asked in a new chat with web search on, or, with no model to ask
+// yet, left in the box to send. PeerSky gives it to this tab once.
+async function askFromHome() {
+  let question = null;
+  try { question = await window._llmBridge?.homeQuestion?.(); } catch { return; }
+  if (typeof question !== 'string' || !question.trim()) return;
+  if (messagesEl.querySelector('.message')) startNewSession();
+  setWeb(true);
+  let info = null;
+  try { info = await window._llmBridge.models(); } catch { info = null; }
+  if (needsModel(info)) {
+    showDraft(question);
+    saveDraft(currentSessionId, question);
+    promptBox.focus();
+    return;
+  }
+  send(question);
+}
 
 // A chat whose answer was cut as PeerSky quit or the page closed: its
 // question and what was written of the answer go to memory now, as a
