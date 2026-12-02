@@ -3,7 +3,7 @@
 // is and what fits is decided in attachments.js; this part needs a browser.
 
 import {
-  MAX_FILE_TEXT, MAX_PIXELS, MAX_THUMB_CHARS, PICTURE_SIDE, THUMB_SIDE, cleanName, decodeText, extensionOf, fileKind, scaledSize
+  KEPT_SIDE, MAX_FILE_TEXT, MAX_PIXELS, MAX_THUMB_CHARS, PICTURE_SIDE, THUMB_SIDE, cleanName, decodeText, extensionOf, fileKind, scaledSize
 } from './attachments.js'
 import { officeText, OfficeError } from './office.js'
 
@@ -121,6 +121,27 @@ export async function thumbOf (item) {
     if (url.length <= MAX_THUMB_CHARS) return url
   }
   return ''
+}
+
+/**
+ * A sent picture's copy to keep with the chat (media.js 'sent'): a JPEG at
+ * most KEPT_SIDE on its longer side, as { bytes, width, height }.
+ */
+export async function keptCopy (item) {
+  const image = await loadImage(item.dataUrl)
+  const { width, height } = scaledSize(image.naturalWidth, image.naturalHeight, KEPT_SIDE)
+  const url = drawJpeg(image, width, height, 0.85)
+  const raw = atob(url.slice(url.indexOf(',') + 1))
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+  return { bytes, width, height }
+}
+
+/** A kept picture (a Blob, or a small copy's data URL) as a model reads it. */
+export async function keptPicture (name, source) {
+  const dataUrl = typeof source === 'string' ? source : await readDataUrl(source)
+  const image = await loadImage(dataUrl)
+  return { kind: 'image', name, dataUrl, width: image.naturalWidth, height: image.naturalHeight }
 }
 
 async function readText (file, name) {

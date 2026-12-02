@@ -28,6 +28,15 @@ export const MAX_LOCAL_BYTES = 20 * 1024 * 1024
 // than the least a model still reads well, when many share the context.
 export const PICTURE_SIDE = 1568
 export const MIN_PICTURE_SIDE = 448
+// A follow-up sends the pictures of earlier questions again, the newest
+// this many. At 1024 pixels a photo takes 1,000 to 1,400 tokens, so four fit
+// beside a short chat in the 8,192 most models here read at once, and
+// pictureSide draws them smaller when there is less room. A follow-up is
+// most often about the last picture or two.
+export const EARLIER_PICTURES = 4
+// The copy of a sent picture kept with the chat for that (media.js 'sent'):
+// this many pixels on its longer side at most.
+export const KEPT_SIDE = 1024
 // A text file cut to fit keeps at least this many tokens, or is left out.
 const MIN_CUT_TOKENS = 256
 
@@ -562,20 +571,21 @@ function pageOf (name) {
 /**
  * What a question's note says about its files, one short line each: the
  * long files read in part, the files left out (each named once), and the
- * pages of a PDF that did not go as pictures.
- * @param {{ left?: string[], cut?: string[], read?: Array<{ name: string, share: number, pages: number, matched: boolean }>, noVision?: string[] }} notes
+ * pages of a PDF that did not go as pictures. gone: pictures from earlier
+ * in the chat whose copies are no longer kept.
+ * @param {{ left?: string[], cut?: string[], read?: Array<{ name: string, share: number, pages: number, matched: boolean }>, noVision?: string[], gone?: string[] }} notes
  * @param {{ moreContext?: number, files?: number }} [opts] moreContext:
  *   how many tokens the model and this computer could read at once.
  */
-export function fileNoteLines ({ left = [], cut = [], read = [], noVision = [], room = null } = {}, { moreContext = 0 } = {}) {
+export function fileNoteLines ({ left = [], cut = [], read = [], noVision = [], gone = [], room = null } = {}, { moreContext = 0 } = {}) {
   const lines = []
   // What the model did not read so that the files would fit.
   const skipped = Number.isInteger(room?.messages) && room.messages > 0 ? room.messages : 0
-  const gone = [
+  const unread = [
     ...(skipped ? [skipped === 1 ? 'the oldest message of this chat' : `the ${skipped} oldest messages of this chat`] : []),
     ...(room?.memory ? ['what it remembers of other chats'] : [])
   ]
-  if (gone.length) lines.push(`To make room for ${left.length ? 'what fit' : 'this'}, the model did not read ${gone.join(' or ')}.`)
+  if (unread.length) lines.push(`To make room for ${left.length ? 'what fit' : 'this'}, the model did not read ${unread.join(' or ')}.`)
   const unique = (list) => [...new Set(list.map(cleanName))]
   const more = moreContext > 0
     ? ` Your model and this computer can read more at once: raise Context length to ${moreContext.toLocaleString('en-US')} in Settings > AI / LLMs.`
@@ -609,7 +619,41 @@ export function fileNoteLines ({ left = [], cut = [], read = [], noVision = [], 
   }
   const noVisionNames = unique(noVision)
   if (noVisionNames.length) lines.push(`${nameList(noVisionNames)}: this model does not read pictures, so ${noVisionNames.length > 1 ? 'they were' : 'it was'} left out.`)
+  const goneNames = unique(gone)
+  if (goneNames.length) lines.push(`${nameList(goneNames)} from earlier ${goneNames.length > 1 ? 'are' : 'is'} no longer kept, so the model went by what it said about ${goneNames.length > 1 ? 'them' : 'it'}.`)
   return lines
+}
+
+/**
+ * The pictures of earlier questions that go again with a follow-up: the
+ * newest EARLIER_PICTURES, the latest question's first, each question's in
+ * the order attached.
+ * @param {Array<Array<object>>} questions Each earlier question's files as
+ *   the chat keeps them (cleanAttached), the oldest question first.
+ * @returns {Set<object>} The files picked.
+ */
+export function picturesAgain (questions, count = EARLIER_PICTURES) {
+  const picked = new Set()
+  for (const files of [...questions].reverse()) {
+    for (const f of files || []) {
+      if (picked.size >= count) return picked
+      if (f?.kind === 'image') picked.add(f)
+    }
+  }
+  return picked
+}
+
+/**
+ * What the model is told of earlier files that do not go with a question,
+ * so it answers from what it said about them rather than that it cannot
+ * see them. '' for none.
+ * @param {Array<{ name: string, kind: string }>} files
+ */
+export function earlierNote (files) {
+  if (!files.length) return ''
+  const many = files.length > 1
+  const what = files.every((f) => f.kind === 'image') ? 'picture' : 'file'
+  return `[Earlier ${what}${many ? 's' : ''} ${nameList(files.map((f) => f.name))} ${many ? 'were' : 'was'} not sent again; if asked about ${many ? 'them' : 'it'}, answer from what you said before]`
 }
 
 /**
@@ -617,8 +661,9 @@ export function fileNoteLines ({ left = [], cut = [], read = [], noVision = [], 
  * list of parts, the text first.
  * @param {string} prompt
  * @param {Array<object>} items As planFiles takes them.
+ * @param {string} [note] A word on earlier files first (earlierNote).
  */
-export function messageContent (prompt, items = []) {
+export function messageContent (prompt, items = [], note = '') {
   const texts = items.filter((i) => i.kind !== 'image').map((i) => fileBlock(i.name, i.text || '', i.cut === true))
   const pictures = items.filter((i) => i.kind === 'image')
   // Which picture is which, since the model gets them after the text.
@@ -626,7 +671,7 @@ export function messageContent (prompt, items = []) {
   const words = String(prompt || '')
   // Pictures alone, with no question: what is in them.
   const question = words || (pictures.length && !texts.length ? (pictures.length === 1 ? 'What is in this picture?' : 'What is in these pictures?') : '')
-  const text = [...texts, names, question].filter(Boolean).join('\n\n')
+  const text = [note, ...texts, names, question].filter(Boolean).join('\n\n')
   if (!pictures.length) return text
   return [{ type: 'text', text }, ...pictures.map((p) => ({ type: 'image_url', image_url: { url: p.dataUrl } }))]
 }
@@ -643,6 +688,8 @@ export const MAX_CHAT_THUMB_CHARS = 2 * 1024 * 1024
 // What the bigger view shows of a file's text.
 export const MAX_VIEW_TEXT = 100 * 1000
 const THUMB_URL = /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/
+// A media id (media.js mediaId).
+const MEDIA_ID = /^[a-z0-9-]{4,40}$/
 const KEPT_KINDS = new Set(['image', 'pdf', 'text', 'office', 'file'])
 
 /** "12 KB", "148 MB", "1.2 GB", '' for no size. */
@@ -663,8 +710,9 @@ export function typeText (name, kind) {
 
 /**
  * The files a question went with, as the chat shows and keeps them: name,
- * kind, size, and a picture's small copy when it is one made here. Anything
- * else is left out, so a kept chat can never point a picture elsewhere.
+ * kind, size, a picture's small copy when it is one made here, and the id
+ * of its copy kept with the chat (media.js). Anything else is left out, so
+ * a kept chat can never point a picture elsewhere.
  */
 export function cleanAttached (list) {
   return (Array.isArray(list) ? list : []).flatMap((f) => {
@@ -672,6 +720,7 @@ export function cleanAttached (list) {
     const out = { name: cleanName(f.name), kind: KEPT_KINDS.has(f.kind) ? f.kind : 'file' }
     if (Number.isSafeInteger(f.size) && f.size > 0) out.size = f.size
     if (typeof f.thumb === 'string' && f.thumb.length <= MAX_THUMB_CHARS && THUMB_URL.test(f.thumb)) out.thumb = f.thumb
+    if (out.kind === 'image' && typeof f.media === 'string' && MEDIA_ID.test(f.media)) out.media = f.media
     return [out]
   })
 }

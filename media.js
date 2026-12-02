@@ -5,6 +5,11 @@
 // apart. The newest MAX_ITEMS, and at most MAX_BYTES of them, are kept; older
 // ones go first. An incognito chat keeps none.
 //
+// 'sent': a copy of a picture sent with a question, at the size models read
+// (attachments.js KEPT_SIDE), so a follow-up sends it again after the chat
+// is opened again. They have room of their own (SENT_LIMITS), so they never
+// push out what AI Chat made.
+//
 // Before, they were in this page's own database (IndexedDB), which is plain
 // files on disk: moveOldMedia hands them to PeerSky and deletes it, so that
 // nothing of them stays in those files.
@@ -18,9 +23,13 @@ export const MAX_BYTES = 300 * 1024 * 1024
 // One picture or audio file, at most.
 export const MAX_ITEM_BYTES = 40 * 1024 * 1024
 
+// One question sends at most a few again (attachments.js EARLIER_PICTURES),
+// so these cover many chats; a copy is about 100 to 300 KB.
+export const SENT_LIMITS = Object.freeze({ maxItems: 200, maxBytes: 64 * 1024 * 1024 })
+
 // 'map': the tiles of a map shown above an answer, as PeerSky gave them.
-const KINDS = new Set(['image', 'audio', 'map'])
-export const TYPES = Object.freeze({ image: /^image\/(png|jpeg|webp)$/, audio: /^audio\/wav$/, map: /^application\/json$/ })
+const KINDS = new Set(['image', 'audio', 'map', 'sent'])
+export const TYPES = Object.freeze({ image: /^image\/(png|jpeg|webp)$/, audio: /^audio\/wav$/, map: /^application\/json$/, sent: /^image\/jpeg$/ })
 
 function request (req) {
   return new Promise((resolve, reject) => {

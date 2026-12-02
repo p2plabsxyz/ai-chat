@@ -2,9 +2,9 @@ import { liveMarkdown, patchChildren, renderMarkdown, splitThink } from './markd
 import { createModelMenu } from './model-menu.js';
 import {
   MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES,
-  budgetFor, cleanAttached, cleanName, fileNoteLines, firstKept, messageContent, nameList, pictureSide, planFiles, sizeText, textTokens, typeText, utf8Length
+  budgetFor, cleanAttached, cleanName, earlierNote, fileNoteLines, firstKept, messageContent, nameList, pictureSide, picturesAgain, planFiles, sizeText, textTokens, typeText, utf8Length
 } from './attachments.js';
-import { FileProblem, problemLines, readFile, shrinkPicture, thumbOf } from './files.js';
+import { FileProblem, keptCopy, keptPicture, problemLines, readFile, shrinkPicture, thumbOf } from './files.js';
 import { openFileView } from './file-view.js';
 import { followList, phaseAfter, whenSent } from './queue.js';
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
@@ -377,8 +377,9 @@ function setWebNote(msgEl, reason) {
 }
 
 // A message as a chat keeps it: an answer keeps where it ran, a question its
-// files' names, kinds and sizes, and its pictures' small copies (their
-// contents stay in this tab only).
+// files' names, kinds and sizes, its pictures' small copies and the ids of
+// their copies kept for follow-ups (keepSent). What was read of its other
+// files stays in this tab only.
 function messageRecord(m) {
   const bubble = m.querySelector('.msg-bubble');
   const rec = { role: m.dataset.role, content: bubbleText(bubble) };
@@ -1506,12 +1507,16 @@ async function send(given, { voice = false } = {}) {
     drawChips();
     showWelcome(false);
 
-    const attached = files.map(f => ({ name: f.name, kind: f.kind, size: f.size, thumb: f.thumb }));
+    // A picture's copy is kept with the chat (keepSent), by this id.
+    const attached = files.map(f => ({ name: f.name, kind: f.kind, size: f.size, thumb: f.thumb, media: f.kind === 'image' && !isIncognito(chat) ? mediaId() : undefined }));
     toBottom();
     const msgEl = addMessage('user', text, false, null, attached);
     // What was read of each, for the bigger view while this tab is open.
     msgEl._attached?.forEach((f, i) => { f.items = files[i].items; });
+    keepSent(files, msgEl._attached || []);
     msgEl._voice = voice === true;
+    // Each part read knows its file (att), to say which files went.
+    files.forEach((f, i) => f.items.forEach(item => { item.att = i; }));
     msgEl._files = files.flatMap(f => f.items);
     // Memory keeps it with its answer, once one comes (keepQuestions): a
     // question nothing answered, as with no model yet, is not kept.
@@ -1534,6 +1539,38 @@ async function send(given, { voice = false } = {}) {
     sending = false;
     sendBtn.classList.remove('waiting');
     updateSendButton();
+  }
+}
+
+// Each picture's copy at the size models read, kept with the chat (media.js
+// 'sent'), so a follow-up sends it again once the chat is opened again or
+// PeerSky starts again (picturesBack).
+function keepSent(files, attached) {
+  files.forEach((f, i) => {
+    const id = attached[i]?.media;
+    if (!id || !f.items[0]?.dataUrl) return;
+    keptCopy(f.items[0]).then(c => putMedia({ id, kind: 'sent', width: c.width, height: c.height }, c.bytes, 'image/jpeg')).catch(() => {});
+  });
+}
+
+// The pictures of the chat's questions this tab no longer has, as the chat
+// was opened again or PeerSky started again: the question's own and the
+// earlier ones a follow-up sends again (picturesAgain), from the copy kept
+// with the chat, else the small copy it shows.
+async function picturesBack(els) {
+  let lastAnswer = -1;
+  els.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
+  const asked = els.filter(m => m.dataset.role === 'user' && m._attached?.length);
+  const again = picturesAgain(asked.filter(m => els.indexOf(m) < lastAnswer).map(m => m._attached));
+  for (const m of asked) {
+    const fresh = els.indexOf(m) > lastAnswer;
+    for (const [n, a] of m._attached.entries()) {
+      if (a.kind !== 'image' || !(fresh || again.has(a)) || m._files?.some(i => i.att === n)) continue;
+      const got = a.media ? await getMedia(a.media).catch(() => null) : null;
+      const source = got?.kind === 'sent' ? got.blob : a.thumb;
+      const item = source ? await keptPicture(a.name, source).catch(() => null) : null;
+      if (item) m._files = [...(m._files || []), { ...item, att: n }];
+    }
   }
 }
 
@@ -1847,6 +1884,7 @@ async function buildRequest(system, info, answerEl, search = false, chat = null,
   // An answer stopped before any words is not part of what the model reads.
   const all = (chat || [...messagesEl.querySelectorAll('.message')])
     .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !bubbleText(m.querySelector('.msg-bubble')).trim()));
+  await picturesBack(all);
   let lastAnswer = -1;
   all.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
   const fresh = all.slice(lastAnswer + 1).filter(m => m.dataset.role === 'user');
@@ -1892,6 +1930,9 @@ async function requestFor(system, info, els, fresh, search) {
   let lastAnswer = -1;
   els.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
   const older = els.slice(0, lastAnswer + 1).filter(m => m._files?.length);
+  // Earlier questions' pictures go again, the newest few (picturesAgain).
+  const earlier = els.slice(0, lastAnswer + 1).filter(m => m.dataset.role === 'user' && m._attached?.length);
+  const again = picturesAgain(earlier.map(m => m._attached));
   // The question being answered: an earlier file's parts are picked for it
   // too, so a follow-up about another part of a long PDF finds it.
   const asked = fresh.length ? texts[els.indexOf(fresh[fresh.length - 1])] : '';
@@ -1917,6 +1958,7 @@ async function requestFor(system, info, els, fresh, search) {
     let items = m._files || [];
     if (!items.length) continue;
     const isFresh = fresh.includes(m);
+    if (!isFresh) items = items.filter(i => i.kind !== 'image' || m._attached?.[i.att]?.kind !== 'image' || again.has(m._attached[i.att]));
     if (!vision) {
       const pictures = items.filter(i => i.kind === 'image');
       if (pictures.length && isFresh) noVision.set(m, pictures.map(p => p.name));
@@ -1939,11 +1981,14 @@ async function requestFor(system, info, els, fresh, search) {
     if (isFresh) notes.set(m, { left: plan.left, cut: plan.cut, read: plan.read });
   }
 
+  // Earlier files that do not go: the question says so to the model.
+  const last = fresh[fresh.length - 1];
+  let note = '';
   const build = () => [
     { role: 'system', content: system },
     ...els.map((m, i) => ({
       role: m.dataset.role,
-      content: m.dataset.role === 'user' ? messageContent(texts[i], taken.get(m) || []) : texts[i]
+      content: m.dataset.role === 'user' ? messageContent(texts[i], taken.get(m) || [], m === last ? note : '') : texts[i]
     }))
   ];
   let messages = build();
@@ -1959,14 +2004,24 @@ async function requestFor(system, info, els, fresh, search) {
     messages = build();
   }
   // Files alone, none of which fit: nothing to ask.
-  const empty = fresh.length > 0 && fresh.every(m => {
-    const c = messages[els.indexOf(m) + 1].content;
-    return typeof c === 'string' ? !c.trim() : false;
-  });
+  const empty = fresh.length > 0 && fresh.every(m => !texts[els.indexOf(m)].trim() && !(taken.get(m) || []).length);
   // Every file of the question went, whole or in part.
   const fits = fresh.every(m => !(notes.get(m)?.left.length));
   // A file or picture, of this question or an earlier one, goes with it.
   const files = [...taken.values()].some(items => items.length > 0);
+  const unsent = earlier.flatMap(m => m._attached.flatMap((a, n) => ((taken.get(m) || []).some(i => i.att === n) ? [] : [{ a, kept: !!m._files?.some(i => i.att === n) }])));
+  note = earlierNote(unsent.map(u => u.a));
+  // A picture that would have gone again and did not: the question's note
+  // says why, as for its own files.
+  const missed = last ? unsent.filter(u => again.has(u.a)) : [];
+  if (note && last) messages = build();
+  if (missed.length) {
+    const why = (u) => (!u.kept ? 'gone' : vision ? 'left' : 'noVision');
+    const names = (reason) => missed.filter(u => why(u) === reason).map(u => u.a.name);
+    const own = notes.get(last) || { left: [], cut: [], read: [] };
+    notes.set(last, { ...own, left: [...own.left, ...names('left')], gone: names('gone') });
+    if (names('noVision').length) noVision.set(last, [...(noVision.get(last) || []), ...names('noVision')]);
+  }
   return { messages, notes, noVision, empty, fits, files };
 }
 
@@ -1977,8 +2032,8 @@ async function requestFor(system, info, els, fresh, search) {
 // than now.
 function showFileNotes(notes, noVision, moreContext = 0) {
   for (const m of new Set([...notes.keys(), ...noVision.keys()])) {
-    const { left = [], cut = [], read = [], room = null } = notes.get(m) || {};
-    setFilesNote(m, fileNoteLines({ left, cut, read, noVision: noVision.get(m) || [], room }, { moreContext }).join(' '));
+    const { left = [], cut = [], read = [], gone = [], room = null } = notes.get(m) || {};
+    setFilesNote(m, fileNoteLines({ left, cut, read, noVision: noVision.get(m) || [], gone, room }, { moreContext }).join(' '));
   }
 }
 
@@ -2249,7 +2304,14 @@ function hasFreshFiles() {
   const els = [...messagesEl.querySelectorAll('.message')];
   let last = -1;
   els.forEach((m, i) => { if (m.dataset.role === 'assistant' && bubbleText(m.querySelector('.msg-bubble'))) last = i; });
-  return els.slice(last + 1).some(m => m.dataset.role === 'user' && m._files?.length);
+  return els.slice(last + 1).some(m => m.dataset.role === 'user' && (m._files?.length || m._attached?.length));
+}
+
+// Whether a follow-up sends pictures of earlier questions again (picturesAgain).
+function sendsPicturesAgain(els) {
+  let last = -1;
+  els.forEach((m, i) => { if (m.dataset.role === 'assistant') last = i; });
+  return els.slice(0, last).some(m => m.dataset.role === 'user' && m._attached?.some(a => a.kind === 'image'));
 }
 
 // Whether a message asks for a picture or audio, and whether a model here
@@ -2293,14 +2355,16 @@ async function runInference() {
   // A chat with a folder: the model works in it with its tools, asking the
   // person before each change, and the web is not searched.
   const folder  = builtin ? folderFor(sessionId) : null;
-  // A question with files is searched only when it asks for something on
-  // the web about them, such as a paper's PDF: the model sees the files and
-  // decides, and writes the search words from them (the AI mesh's
-  // webSearch files). Nothing else about a file leaves this computer.
-  const fresh   = hasFreshFiles();
   // This chat's messages, before the answer joins them: what its request
   // is built from, whichever chat is shown by then.
   const chat   = [...messagesEl.querySelectorAll('.message')];
+  // A question with files is searched only when it asks for something on
+  // the web about them, such as a paper's PDF: the model sees the files and
+  // decides, and writes the search words from them (the AI mesh's
+  // webSearch files). Nothing else about a file leaves this computer. So is
+  // a follow-up that sends earlier pictures again: searched for its words,
+  // the pages found buried the picture.
+  const fresh   = hasFreshFiles() || sendsPicturesAgain(chat);
   // The person's own plan or choice with too little said ("plan a hike
   // trip"): the model asks one short question first (start.js asksFirst),
   // and nothing is searched for until they have answered.
