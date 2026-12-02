@@ -18,7 +18,7 @@ import { readFile } from './files.js';
 import { askCard as sharedAskCard } from './ask-card.js';
 import { cleanName } from './attachments.js';
 import { store } from './store.js';
-import { copyButton, copyText, editAction, errorText, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { copyButton, copyText, editAction, errorText, foldLong, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
 import { createDictation, joinWords } from './dictation.js';
 import { createVoiceMode } from './voice-mode.js';
 import { isAiOff } from './ai-off.js';
@@ -282,6 +282,8 @@ function userMessage(text) {
   });
   actions.append(copyButton(() => bubble.textContent), edit.button);
   div.append(el('div', 'msg-role', 'You'), bubble, actions, edit.area);
+  // A long one shows its first lines and Read more, as in AI Chat's own chats.
+  foldLong(bubble, text);
   return div;
 }
 
@@ -465,7 +467,11 @@ async function send(given, { resume = false, again = null, voice = false } = {})
     const items = [...box.children].filter((m) => m.classList.contains('message'));
     let at = again.at;
     while (again.text === undefined && at >= 0 && items[at]?.dataset.role !== 'user') at--;
-    if (again.text !== undefined) items[at]?.querySelector('.msg-bubble')?.replaceChildren(again.text);
+    const bubble = again.text !== undefined && items[at]?.querySelector('.msg-bubble');
+    if (bubble) {
+      bubble.replaceChildren(again.text);
+      foldLong(bubble, again.text);
+    }
     for (const m of items.slice(at + 1)) m.remove();
     msg = answerMessage(agent);
   } else {

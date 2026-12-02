@@ -1,7 +1,7 @@
 // What a message has under it, in AI Chat's own chats (llm-chat.js) and in
-// an agent's (agents-ui.js) alike: Copy, Edit and its box, Retry, and Read
-// aloud with the voice from Settings. Speaking a message into the box is
-// dictation.js.
+// an agent's (agents-ui.js) alike: Read more on a long one of the person's,
+// Copy, Edit and its box, Retry, and Read aloud with the voice from
+// Settings. Speaking a message into the box is dictation.js.
 
 import { Player, speechLang } from './voice.js';
 
@@ -80,6 +80,61 @@ export function copyButton(text) {
     setTimeout(() => { btn.classList.remove('done'); btn.title = 'Copy'; }, 1200);
   });
   return btn;
+}
+
+// A long message shows its first lines, with Read more to open the rest, so
+// one long paste does not push the chat out of view. PeerChat's rule
+// (src/pages/p2p/peerchat/lib/read-more.js), read from the text.
+export const READ_MORE_CHARS = 600;
+export const READ_MORE_LINES = 12;
+
+export function isLongMessage(text) {
+  const s = typeof text === 'string' ? text : '';
+  if (s.length > READ_MORE_CHARS) return true;
+  let lines = 1;
+  for (let at = s.indexOf('\n'); at !== -1; at = s.indexOf('\n', at + 1)) {
+    if (++lines > READ_MORE_LINES) return true;
+  }
+  return false;
+}
+
+let folds = 0;
+
+/**
+ * The person's message in `bubble`, folded with Read more after it when
+ * `text` is long, and unfolded when it is not (again after an edit). Only
+ * what shows is cut: Copy and Edit take the whole text.
+ */
+export function foldLong(bubble, text) {
+  let more = bubble._more;
+  if (!isLongMessage(text)) {
+    bubble.classList.remove('msg-collapsed');
+    more?.remove();
+    bubble._more = null;
+    return;
+  }
+  if (!more) {
+    if (!bubble.id) bubble.id = `msg-body-${++folds}`;
+    more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'msg-read-more';
+    more.setAttribute('aria-controls', bubble.id);
+    more.addEventListener('click', () => {
+      const open = bubble.classList.toggle('msg-collapsed') === false;
+      showFold(bubble, more);
+      if (!open) bubble.scrollIntoView({ block: 'nearest' });
+    });
+    bubble.after(more);
+    bubble._more = more;
+  }
+  bubble.classList.add('msg-collapsed');
+  showFold(bubble, more);
+}
+
+function showFold(bubble, more) {
+  const open = !bubble.classList.contains('msg-collapsed');
+  more.textContent = open ? 'Show less' : 'Read more';
+  more.setAttribute('aria-expanded', String(open));
 }
 
 /**

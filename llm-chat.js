@@ -10,7 +10,7 @@ import { followList, phaseAfter, whenSent } from './queue.js';
 import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { speechLang } from './voice.js';
-import { cannotText, copyButton, copyText, editAction, errorText, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { cannotText, copyButton, copyText, editAction, errorText, foldLong, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
 import { createDictation, joinWords } from './dictation.js';
 import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, putMedia, seconds } from './media.js';
 import { store } from './store.js';
@@ -231,6 +231,13 @@ function saveMessages() {
 // on the page is not the markdown it came as.
 function bubbleText(bubble) {
   return typeof bubble?._raw === 'string' ? bubble._raw : (bubble?.textContent || '');
+}
+
+// The person's words in their bubble: plain text, its first lines and Read
+// more when it is long.
+function setQuestion(bubble, text) {
+  setBubble(bubble, text);
+  foldLong(bubble, text);
 }
 
 // Errors, Cancelled and No answer are PeerSky's own words, shown as they are.
@@ -944,7 +951,7 @@ function addToQuestion(question) {
   els.forEach((m, i) => { if (m.dataset.role === 'user') at = i; });
   const msgEl = els[at];
   if (!text || !msgEl?._voice || (run && run.sessionId !== currentSessionId)) return false;
-  setBubble(msgEl.querySelector('.msg-bubble'), text);
+  setQuestion(msgEl.querySelector('.msg-bubble'), text);
   // Memory keeps the question as it was asked in the end, with the answer
   // that comes now (keepQuestions).
   msgEl._unkept = true;
@@ -1588,7 +1595,7 @@ function addMessage(role, content, save = true, route = null, attached = null, w
       // the page: the new words are kept with their answer.
       forgetMessages(msgs.slice(msgs.indexOf(div)));
       div._unkept = true;
-      setBubble(bubble, newContent);
+      setQuestion(bubble, newContent);
       edit.close();
       msgs.slice(msgs.indexOf(div) + 1).forEach(m => m.remove());
       runInference();
@@ -1615,8 +1622,10 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   }
 
   div.append(roleEl, ...(filesEl ? [filesEl] : []), bubble, actions, ...(editArea ? [editArea] : []));
-  // A question that is only files shows no empty bubble.
+  // A question that is only files shows no empty bubble. A long one shows
+  // its first lines and Read more; an answer is never folded.
   if (role === 'user' && !content && filesEl) bubble.hidden = true;
+  if (role === 'user') foldLong(bubble, content);
   if (role === 'user' && typeof extra?.filesNote === 'string') setFilesNote(div, extra.filesNote.slice(0, 2000));
   if (role === 'user' && extra?.unkept === true) div._unkept = true;
   if (role === 'assistant') {

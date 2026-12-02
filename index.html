@@ -428,6 +428,19 @@
       }
       .msg-edit-textarea:focus { outline: none; border-color: color-mix(in srgb, var(--text) 28%, transparent); }
       .msg-edit-btns { display: flex; gap: 6px; justify-content: flex-end; }
+      /* A long message of the person's shows its first lines, fading out,
+         until Read more (msg-actions.js foldLong). */
+      .msg-bubble.msg-collapsed {
+        max-height: 15em; overflow: hidden;
+        -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+        mask-image: linear-gradient(to bottom, #000 72%, transparent);
+      }
+      .msg-read-more {
+        all: unset; cursor: pointer; margin-top: 4px; padding: 2px 4px; border-radius: 6px;
+        font-size: 0.78rem; font-weight: 600; color: var(--muted);
+      }
+      .msg-read-more:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+      .msg-read-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .msg-edit-send, .msg-edit-cancel {
         font-size: 0.8rem; padding: 0.35rem 0.9rem; border-radius: 999px; cursor: pointer; border: none;
       }
@@ -763,7 +776,7 @@
       /* ── Print (fallback if peersky IPC unavailable) ── */
       @media print {
         @page { margin: 1.5cm 1.5cm 2cm; size: A4; }
-        #sidebar, #message-form, .msg-actions, .msg-edit-area, #drop-overlay,
+        #sidebar, #message-form, .msg-actions, .msg-edit-area, .msg-read-more, #drop-overlay,
         #chat-ctx-menu, .modal-overlay, #chat-header, .chat-footer,
         .msg-reasoning, .msg-settings-link, .peersky-welcome { display: none !important; }
         .sources-row { flex-wrap: wrap; overflow: visible; }
@@ -773,6 +786,7 @@
         #messages { display: block; overflow: visible; padding: 1rem; }
         .message { padding-bottom: 0; break-inside: avoid; max-width: 100%; animation: none !important; }
         .msg-bubble { break-inside: avoid; white-space: pre-wrap; }
+        .msg-bubble.msg-collapsed { max-height: none; -webkit-mask-image: none; mask-image: none; }
         * {
           -webkit-user-select: text !important; user-select: text !important;
           animation: none !important; transition: none !important;
