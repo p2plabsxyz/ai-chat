@@ -38,6 +38,17 @@ export function keepsOwn ({ files = false, memory = false } = {}) {
 }
 
 /**
+ * Whether a chat stays on the person's own devices for the rest of it: one
+ * of its answers did (_own), or was given another device's memory, or one
+ * of its questions came with files. Every later question sends those
+ * answers along, and they tell of what they were given.
+ * @param {Array<{ _own?: boolean, _memoryFrom?: string[], _attached?: object[] }>} chat
+ */
+export function keptOwn (chat) {
+  return (Array.isArray(chat) ? chat : []).some(m => m?._own === true || m?._memoryFrom?.length > 0 || m?._attached?.length > 0)
+}
+
+/**
  * The facts to answer from, true for the way AI is set up.
  * @param {{ builtin?: boolean, publicMesh?: boolean }} setup builtin: PeerSky's
  *   own engine and AI mesh, rather than another server; publicMesh: questions

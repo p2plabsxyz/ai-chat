@@ -16,7 +16,7 @@ import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, 
 import { store } from './store.js';
 import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.js';
 import { openAnswer } from './places.js';
-import { asksPrivacy, keepsOwn, privacyFacts } from './privacy.js';
+import { asksPrivacy, keepsOwn, keptOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
 import { aboutMeAnswer, answerModelIsSmall, appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, saidOfSelf, wantsMemory, withAppEntries } from './memory.js';
 import { memoryAbout } from './memory.js';
@@ -381,6 +381,8 @@ function messageRecord(m) {
   if (m._route) rec.route = m._route;
   if (m._webNote) rec.web = m._webNote;
   if (m._memoryFrom) rec.memoryFrom = m._memoryFrom;
+  // It stayed on the person's own devices, and so does the rest of the chat.
+  if (m._own) rec.own = true;
   if (m._attached?.length) rec.files = cleanAttached(m._attached);
   // A question memory does not have yet: it goes there with its answer.
   if (m._unkept) rec.unkept = true;
@@ -1623,6 +1625,7 @@ function addMessage(role, content, save = true, route = null, attached = null, w
     showSources(bubble, bubble._sources || []);
     if (typeof webReason === 'string') setWebNote(div, webReason);
     if (Array.isArray(extra?.memoryFrom)) setMemoryNote(div, extra.memoryFrom.map(n => String(n).slice(0, 40)));
+    if (extra?.own === true) div._own = true;
     // A saved error keeps its button. An answer that only starts with the
     // same words gets none: errors are saved behind the warning sign.
     const saved = /^⚠️? /.test(content || '');
@@ -2618,8 +2621,10 @@ async function runInference() {
       // Files, pictures and what memory keeps stay on the person's own
       // devices: PeerSky never sends such a question to the public mesh.
       if (keepsOwn({ files: request.files, memory: !!memCtx && !request.lean })) args.private = true;
-      // So does a chat that worked in a folder: its answers tell of the files.
-      if (usedFolder(chat)) args.private = true;
+      // So does a chat that worked in a folder, or that did once: its
+      // answers tell of what they were given.
+      if (usedFolder(chat) || keptOwn(chat)) args.private = true;
+      if (args.private) msgEl._own = true;
       // The question this one replies to: with the globe off, a reply
       // naming a place is searched as "plan a day hike near Pune" would be.
       if (answering && webAsk) args.about = turns.before.slice(0, 400);
