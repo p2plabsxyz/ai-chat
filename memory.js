@@ -9,14 +9,28 @@
 export const RELEVANT_EXCHANGES = 4
 export const RELEVANT_CHARS = 2400
 const LINE_CHARS = 300
-const MIN_WORD = 4
 const MAX_TEXT = 120000
 
 // Words too common to say what something is about, and words that say what
 // is asked for rather than what it is about.
 const COMMON = new Set(('about above after again against also among another because been before being below between both cannot could does doing down during each every from further have having here hers herself himself into itself just like more most much must myself never only other ought ours over same shall should some such than that their theirs them themselves then there these they this those through under until upon very want were what when where which while whom will with within without would your yours yourself note notes please thanks thank write make made using used need know think good great well really still even maybe sure okay answer question today tomorrow yesterday time thing things something anything everything nothing people person ' +
   'help pick choose give show tell list lists create build find explain describe idea ideas short simple quick easy best kind sort type plan plans start').split(' ').filter(Boolean))
+// Words of three letters count too ("dog", "cat", "car"): "/recall dog"
+// found nothing. These do not: they say nothing of what a chat is about.
+const SHORT_COMMON = new Set(('the and for are but not you all any can had her was one our out day get has him his how its let may new now old see two way who why did got use say she too yes yet off own per via etc ago bit lot few far put set try ask end top big add fix fun bad odd saw met nor hey bye thx lol yep nah wow omg hmm huh umm yay ugh aww pls plz').split(' '))
 const WORD = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu
+
+// Whether a word, lower case, can say what a text is about: four letters
+// or more and not too common, or three letters with none of them a digit.
+function topical (word) {
+  if (word.length > 3) return !COMMON.has(word) && !/^\d+$/.test(word)
+  return word.length === 3 && /^\p{L}+$/u.test(word) && !SHORT_COMMON.has(word)
+}
+
+// A word as it is written, without what may end it: "dog" of "dog's".
+function bare (word) {
+  return word.replace(/['’]s$/i, '').replace(/['’-]+$/, '')
+}
 // A question that points back at what was said before: "did I ask about
 // rivers?" too.
 const POINTS_BACK = /\b(?:remember|recall|earlier|last time|previous(?:ly)?|you (?:said|told|wrote|suggested|gave)|i (?:said|told you|asked|wrote|mentioned)|we (?:talked|discussed|spoke)|what did (?:i|you|we)|did (?:i|we) (?:ask|say|write|mention|tell|talk|discuss))\b/i
@@ -238,9 +252,9 @@ function topicWords (text) {
     }
     const first = !wordBefore
     if (!/^\d+$/.test(match[0])) wordBefore = true
-    const raw = match[0].replace(/['’-]+$/, '')
+    const raw = bare(match[0])
     const word = raw.toLowerCase()
-    if (word.length < MIN_WORD || COMMON.has(word) || /^\d+$/.test(word)) continue
+    if (!topical(word)) continue
     const opening = (first && LIST_MARKS.test(value.slice(lineStart, at))) || endsSentence(value, lineStart, at)
     const name = (raw !== word && !opening) || /\d/.test(word)
     const stem = word.length > 4 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word
@@ -426,9 +440,9 @@ export function memoryAbout (question) {
   const out = []
   const seen = new Set()
   for (const match of value.matchAll(WORD)) {
-    const raw = match[0].replace(/['’-]+$/, '')
+    const raw = bare(match[0])
     const word = raw.toLowerCase()
-    if (word.length < MIN_WORD || COMMON.has(word) || PAST.has(word) || /^\d+$/.test(word) || seen.has(word)) continue
+    if (!topical(word) || PAST.has(word) || seen.has(word)) continue
     seen.add(word)
     // A capital that only opens a sentence is not the word's own.
     const opening = !/\S/.test(value.slice(0, match.index)) || /[.!?:]\s*$/.test(value.slice(Math.max(0, match.index - 3), match.index))
