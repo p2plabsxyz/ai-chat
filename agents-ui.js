@@ -23,6 +23,7 @@ import { createDictation, joinWords } from './dictation.js';
 import { createVoiceMode } from './voice-mode.js';
 import { isAiOff } from './ai-off.js';
 import { showSite } from './site-card.js';
+import { emojiPicker, hasEmoji } from './emoji-picker.js';
 import {
   EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, deniedNote, draftKey, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatDraft, newChatId,
   saveProblem, short, sideChats, stepLine
@@ -1177,11 +1178,15 @@ function openEditor(agent, { draft = null, busy = '', note = '' } = {}) {
   const picRow = el('div', 'ag-pics');
   picRow.setAttribute('role', 'radiogroup');
   picRow.setAttribute('aria-label', 'Picture');
+  // Any emoji, typed or found by its words in the picker under it.
   const own = el('input', 'rename-field ag-pic-own');
   own.type = 'text';
-  own.maxLength = 16;
-  own.placeholder = 'Or type an emoji';
-  own.setAttribute('aria-label', 'Type an emoji');
+  own.maxLength = 32;
+  own.autocomplete = 'off';
+  own.placeholder = 'Or type or search an emoji';
+  own.setAttribute('aria-label', 'Type or search an emoji');
+  const ownBtn = button('icon-btn', '', null, { label: 'Choose emoji' });
+  ownBtn.appendChild(icon('smile', 17));
   const drawPics = () => {
     const choices = [...EMOJI, ...icons.map((id) => `icon:${id}`)];
     if (state.picture && !choices.includes(state.picture)) choices.unshift(state.picture);
@@ -1194,12 +1199,16 @@ function openEditor(agent, { draft = null, busy = '', note = '' } = {}) {
       return b;
     }));
   };
+  const pickOwn = (value) => { state.picture = value; drawPics(); };
   own.addEventListener('input', () => {
     const value = own.value.trim();
-    if (value) { state.picture = value; drawPics(); }
+    if (hasEmoji(value)) pickOwn(value);
   });
+  const ownPicker = emojiPicker({ field: own, button: ownBtn, onPick: pickOwn, fallback: EMOJI });
   drawPics();
-  pics.append(picRow, own, problemEl('picture'));
+  const ownRow = el('div', 'ag-pic-own-row');
+  ownRow.append(own, ownBtn);
+  pics.append(picRow, ownRow, ownPicker.panel, problemEl('picture'));
   formEl.appendChild(pics);
 
   // Instructions.
