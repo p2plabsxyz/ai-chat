@@ -150,7 +150,7 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
   if (saved.length && savedSid) {
     currentSessionId = savedSid;
     showWelcome(false);
-    for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
+    drawMany(() => { for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m); });
     highlightActiveSession(savedSid);
     toBottom();
     await keepCutAnswer(savedSid);
@@ -160,7 +160,7 @@ function isIncognito(sid)  { return String(sid || '').startsWith(INCOGNITO); }
       if (entries.length) {
         currentSessionId = savedSid;
         showWelcome(false);
-        for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); }
+        drawMany(() => { for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); } });
         highlightActiveSession(savedSid);
         toBottom();
         saveMessages();
@@ -516,7 +516,7 @@ function showDraft(text) {
 // under a small scroll must not pull the view back), and scrolling back to
 // the bottom, sending a message or Jump to latest takes hold again
 // (queue.js followList, as in agent chats).
-const { down: followDown, toBottom } = followList(messagesEl, { jump: document.getElementById('jump-btn') });
+const { down: followDown, toBottom, many: drawMany } = followList(messagesEl, { jump: document.getElementById('jump-btn') });
 
 // The chat shown now goes on the shelf: its files, its draft, and while
 // its answer is on its way or messages wait for one, its messages as they
@@ -787,7 +787,7 @@ async function loadSession(sessionId) {
     if (saved.length) {
       draw = () => {
         showMessages();
-        for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m);
+        drawMany(() => { for (const m of saved) addMessage(m.role, m.content, false, m.route, m.files, m.web, m); });
       };
     } else {
       if (!window.llmMemory) return;
@@ -798,7 +798,7 @@ async function loadSession(sessionId) {
       fromMemory = true;
       draw = () => {
         showMessages();
-        for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); }
+        drawMany(() => { for (const e of entries) { if (e.role !== 'system') addMessage(e.role, e.content, false, e.meta?.route, filesOf(e.meta), e.meta?.web); } });
       };
     }
   }

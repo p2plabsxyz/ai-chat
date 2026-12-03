@@ -69,12 +69,15 @@ export function scrollsUp ({ type, deltaY = 0, key = '', shiftKey = false, typin
  * @param {HTMLElement} list The list that scrolls.
  * @param {{ jump?: HTMLElement | null }} [options] jump: Jump to latest,
  *   shown while the person reads further up and new words come below.
- * @returns {{ down: () => void, toBottom: () => void }} down: after new
- *   words, to the bottom only while it follows. toBottom: to the bottom,
- *   following again (a chat opened, the person's own message, Jump to latest).
+ * @returns {{ down: () => void, toBottom: () => void, many: (draw: () => void) => void }}
+ *   down: after new words, to the bottom only while it follows. toBottom: to
+ *   the bottom, following again (a chat opened, the person's own message,
+ *   Jump to latest). many: messages drawn all at once (a chat opened) follow
+ *   down once, after them: each down() lays the whole list out again.
  */
 export function followList (list, { jump = null } = {}) {
   let follow = true
+  let held = false
   let lastTop = list.scrollTop
   let touchY = null
   const gap = () => list.scrollHeight - list.scrollTop - list.clientHeight
@@ -109,10 +112,21 @@ export function followList (list, { jump = null } = {}) {
     letGo({ type: 'key', key: e.key, shiftKey: e.shiftKey, typing })
   }, true)
   jump?.addEventListener('click', toBottom)
+  const down = () => {
+    if (held) return
+    if (follow) list.scrollTop = list.scrollHeight
+    else showJump()
+  }
   return {
-    down () {
-      if (follow) list.scrollTop = list.scrollHeight
-      else showJump()
+    down,
+    many (draw) {
+      held = true
+      try {
+        draw()
+      } finally {
+        held = false
+      }
+      down()
     },
     toBottom
   }
