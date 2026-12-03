@@ -232,7 +232,8 @@ export function stepLine (step) {
 
 /**
  * What the person is asked before a change: { title, detail, text, address,
- * replaces, again }, and diff for a file's edit. title: the question. text:
+ * replaces, again }, and diff for a file's edit or lines put in the middle
+ * of a note. title: the question. text:
  * all of the text that would be written, as it is. address: the whole
  * address of a tab or a page. replaces: a note's or a file's text is
  * replaced, said so it is not taken for adding. diff: the lines a file's
@@ -270,7 +271,12 @@ export function askWords (ask) {
       out.detail = `It has ${counted(p.before)} now and will have ${counted(p.after)}.`
       out.replaces = true
       out.flag = 'This replaces everything in the note.'
-    } else out.title = `Add ${lines(count(p.lines))} to ${name}?`
+    } else {
+      out.title = `Add ${lines(count(p.lines))} to ${name}?`
+      // Lines that go in the middle of the note: the line they go after,
+      // and them, as in a file's change.
+      if (typeof p.afterLine === 'string' && p.afterLine) out.diff = [' ' + p.afterLine, ...out.text.split('\n').map((line) => '+' + line)]
+    }
   } else if (p.kind === 'tab') {
     out.title = 'Open this in a new tab?'
     out.address = typeof p.url === 'string' ? p.url : ''
