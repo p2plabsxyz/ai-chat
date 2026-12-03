@@ -58,8 +58,8 @@ export function privacyFacts ({ builtin = true, publicMesh = false } = {}) {
   const runs = !builtin
     ? '- Answers come from the AI server the person set in Settings, which sees what they ask.'
     : publicMesh
-      ? "- AI runs on the person's own devices: on this computer, or on their other devices in their AI mesh, connected directly and encrypted. The public mesh is on, so when their devices can't answer, a question can run on someone else's device. A question with their files, pictures, notes or AI memory stays on their own devices."
-      : "- AI runs on the person's own devices: on this computer, or on their other devices in their AI mesh, connected directly and encrypted."
+      ? "- AI runs on the person's own devices: on this computer, or on their other devices in their AI mesh, connected directly and encrypted. When two of their devices can't reach each other directly, a computer of theirs passes the chat along, still encrypted, and can't read it. The public mesh is on, so when their devices can't answer, a question can run on someone else's device. A question with their files, pictures, notes or AI memory stays on their own devices."
+      : "- AI runs on the person's own devices: on this computer, or on their other devices in their AI mesh, connected directly and encrypted. When two of their devices can't reach each other directly, a computer of theirs passes the chat along, still encrypted, and can't read it."
   return [
     'This question is about privacy or security. Answer from these facts, in plain words:',
     '- P2P Labs, who make PeerSky, have no accounts, no analytics and no servers of their own. Nothing is collected, so there is nothing to share or sell.',
