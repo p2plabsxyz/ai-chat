@@ -8,11 +8,13 @@
 // (PREVIEW_CSP), and PeerSky keeps it from going anywhere
 // (src/llm/site-server.js guardPreviews). Its scripts run only once the
 // person clicks Run (PREVIEW_SANDBOX): over WebRTC a script reaches any
-// server it names, which no rule on loading stops. Open in new window serves
-// the site on this computer only, and nothing is published without a click.
+// server it names, which no rule on loading stops. Until then it has no
+// <link> either, as the browser looks a dns-prefetch name up all the same
+// (inertLinks). Open in new window serves the site on this computer only,
+// and nothing is published without a click.
 
 import { PREVIEW_CSP, PREVIEW_SANDBOX, RUN_SANDBOX, SITE_TYPES, siteDocument, siteFolder, siteHasScripts, siteOf, sitePageTitle, sitePublishFolder, siteRecord } from './site.js';
-import { STORAGE_SHIM, publish } from '../peerpad/share.js';
+import { STORAGE_SHIM, inertLinks, publish } from '../peerpad/share.js';
 import { copyText } from './msg-actions.js';
 
 // The drive AI Chat's sites go to on Hyper, each in a folder named by its title.
@@ -77,7 +79,7 @@ export function showSite(msgEl, answer, saved = null, {
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.setAttribute('csp', PREVIEW_CSP);
   const page = siteDocument(site, { head: `<script>${STORAGE_SHIM}</script>` });
-  frame.srcdoc = page;
+  frame.srcdoc = inertLinks(page);
   frameBox.append(frame);
   // The same page again, now with its scripts.
   runBtn?.addEventListener('click', () => {
