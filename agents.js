@@ -449,6 +449,18 @@ export function newChatDraft (agentId) {
   return `agent-new-${agentId}`.slice(0, 64)
 }
 
+/**
+ * The prompt box after a click on a starter, as on the phone: the starter
+ * with what the person typed after it, never lost. A box that starts with
+ * the starter already stays as it is. An empty one gets the starter and a
+ * space to go on typing, unless it ends a sentence.
+ */
+export function withStarter (typed, starter) {
+  const kept = String(typed ?? '').trim()
+  if (!kept) return starter + (/[.?!]$/.test(starter) ? '' : ' ')
+  return kept.startsWith(starter) ? typed : `${starter} ${kept}`
+}
+
 /** An empty agent, as the editor opens on New agent. */
 export function blankAgent () {
   return {

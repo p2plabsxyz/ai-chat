@@ -26,7 +26,7 @@ import { showSite } from './site-card.js';
 import { emojiPicker, hasEmoji } from './emoji-picker.js';
 import {
   EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, canChange, deniedNote, draftKey, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatDraft, newChatId,
-  saveProblem, short, sideChats, stepLine
+  saveProblem, short, sideChats, stepLine, withStarter
 } from './agents.js';
 
 const api = window.aiAgents;
@@ -651,7 +651,7 @@ function welcome(agent) {
     const grid = el('div', 'start-grid');
     for (const starter of agent.starters) {
       const card = button('start-card', '', () => {
-        promptBox.value = starter + (/[.?!]$/.test(starter) ? '' : ' ');
+        promptBox.value = withStarter(promptBox.value, starter);
         promptSize.fit();
         updateSend();
         keepDraft();
