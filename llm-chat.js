@@ -2643,13 +2643,17 @@ async function runInference() {
     }
     const remember = { kind: 'remember', topic: own.topic, about: aboutMe ? [] : memoryAbout(question) };
     if (!made && !helpOnly && !linkOnly && memoryEnabled && !isIncognito(sessionId) && (asksRecent(question) || pointsBack(question) || aboutMe)) setDoing(remember);
+    // Nor a question with files, unless it points back at earlier chats:
+    // two old story chats came with "what is the secret word in this
+    // file?", and a small model wrote a story in place of reading the file.
+    const fileOnly = fresh && !asksRecent(question) && !pointsBack(question) && !aboutMe;
     // Nor one PeerSky plans on a stranger's device ("Use public devices
     // when mine can't" is on, and none of the person's can answer): what
     // memory keeps never goes to the public mesh, so the question goes
     // without it, and the other devices are not asked.
     const stranger = cleanRoute(info?.route)?.public === true;
     // A reply to AI Chat's own question goes with the ask it answers.
-    const memory  = made || helpOnly || linkOnly || stranger ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
+    const memory  = made || helpOnly || linkOnly || fileOnly || stranger ? { text: '', devices: [] } : await buildMemoryContext(sessionId, info?.contextTokens, [answering ? turns.before : '', question].filter(Boolean).join('\n'), () => setDoing({ kind: 'devices', topic: own.topic }));
     const memCtx  = memory.text;
     setMemoryNote(msgEl, memory.devices);
     // A question about privacy or security is answered from PeerSky's own
