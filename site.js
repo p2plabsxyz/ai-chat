@@ -251,6 +251,16 @@ export function siteFolder(title) {
   return text ? `site-${(hash >>> 0).toString(16).padStart(8, '0')}` : 'site';
 }
 
+/**
+ * The folder a site goes to on Hyper: its title's, with the time after it,
+ * so a site published again never mixes with the files of an older one,
+ * and a link published before still shows what it showed. As PeerSky on
+ * the phone names it (app/ai/site.mjs siteUploads).
+ */
+export function sitePublishFolder(title, now = Date.now()) {
+  return `${siteFolder(title)}-${now.toString(36)}`;
+}
+
 // Whether a message asks for a site or a web page to be made, in the
 // languages PeerSky speaks on the phone too.
 const SITE_WORDS = /\b(?:web\s?sites?|web\s?pages?|landing\s?pages?|home\s?pages?|html\s?(?:pages?|files?)|sites?)\b|sitio web|página web|site web|site internet|webseite|sito web|website|witryn|stron\S* internetow|веб-?сайт|сайт|वेबसाइट|वेब पेज|जालस्थान|ওয়েবসাইট|ওয়েব পেজ|ウェブサイト|ホームページ|网站|網站|网页|웹사이트|موقع|وب‌?سایت|ویب ?سائٹ|trang web|web sitesi|situs web|เว็บไซต์/i;

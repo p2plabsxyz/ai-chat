@@ -11,7 +11,7 @@
 // server it names, which no rule on loading stops. Open in new window serves
 // the site on this computer only, and nothing is published without a click.
 
-import { PREVIEW_CSP, PREVIEW_SANDBOX, RUN_SANDBOX, SITE_TYPES, siteDocument, siteFolder, siteHasScripts, siteOf, sitePageTitle, siteRecord } from './site.js';
+import { PREVIEW_CSP, PREVIEW_SANDBOX, RUN_SANDBOX, SITE_TYPES, siteDocument, siteFolder, siteHasScripts, siteOf, sitePageTitle, sitePublishFolder, siteRecord } from './site.js';
 import { STORAGE_SHIM, publish } from '../peerpad/share.js';
 import { copyText } from './msg-actions.js';
 
@@ -185,7 +185,8 @@ export function showSite(msgEl, answer, saved = null, {
     say(via === 'hyper' ? 'Publishing to Hyper...' : 'Publishing to IPFS...');
     try {
       const files = site.files.map(f => new File([f.text], f.path, { type: SITE_TYPES[f.path.slice(f.path.lastIndexOf('.') + 1).toLowerCase()] }));
-      const url = await publish({ protocol: via, files, folder: siteFolder(named || sitePageTitle(site)), driveName: SITE_DRIVE, origin: location.href });
+      const folder = via === 'hyper' ? sitePublishFolder(named) : siteFolder(named || sitePageTitle(site));
+      const url = await publish({ protocol: via, files, folder, driveName: SITE_DRIVE, origin: location.href });
       msgEl._site = siteRecord({ links: [...(msgEl._site?.links || []), { url, title: named }] });
       drawLinks();
       form.hidden = true;
