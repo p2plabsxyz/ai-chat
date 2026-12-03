@@ -96,8 +96,9 @@ export function asksAboutMe (question) {
 // What a person says of themselves, in their own words: "My name is Priya
 // and I live in Lisbon", "I'm allergic to peanuts", "call me Sam". A short
 // statement, never a question or an ask ("write my CV", "can you fix my
-// code").
-const SAYS_OF_SELF = /(?<![\p{L}\p{N}])(?:my [\p{L}\p{N}' -]{1,40}? (?:is|are|was|were|has|have|lives?|works?)|my name's|i(?:'m| am| was| live| lived| work| worked| study| have| had| own| like| love| prefer| hate| dislike| speak| moved| grew up| come from| was born| can't| cannot| don't| do not| never| always| usually)|call me|i go by)(?![\p{L}\p{N}])/iu
+// code", "I am looking for a plumber", "I have a question"), as the SDK
+// reads one (tellsOfSelf).
+const SAYS_OF_SELF = /(?<![\p{L}\p{N}])(?:my [\p{L}\p{N}' -]{1,40}? (?:is|are|was|were|has|have|lives?|works?)|my name's|i(?:(?:'m| am| was)(?! (?:looking|searching|trying|wondering|planning|thinking|going|interested|curious|not sure|unsure|asking)(?![\p{L}\p{N}]))| live| lived| work| worked| study| (?:have|had)(?! (?:a |some |one |another |two |\d+ )?questions?(?![\p{L}\p{N}]))| own| like| love| prefer| hate| dislike| speak| moved| grew up| come from| was born| can't| cannot| don't| do not| never| always| usually)|call me|i go by)(?![\p{L}\p{N}])/iu
 const AN_ASK = /^\s*(?:please|pls|can you|could you|would you|will you|help|write|draft|make|create|build|fix|translate|summari[sz]e|explain|tell|show|give|find|search|look|plan|list|suggest|rewrite|what|who|whom|whose|where|when|which|why|how|is|are|do|does|did)\b/i
 const SELF_CHARS = 400
 
