@@ -25,7 +25,7 @@ import { isAiOff } from './ai-off.js';
 import { showSite } from './site-card.js';
 import { emojiPicker, hasEmoji } from './emoji-picker.js';
 import {
-  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, deniedNote, draftKey, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatDraft, newChatId,
+  EMOJI, STARTING, STYLES, SWITCHES, WORDS, ago, blankAgent, canChange, deniedNote, draftKey, knowsLabel, linkOf, mayDo, memoryFromText, mergeSteps, modelNote, newChatDraft, newChatId,
   saveProblem, short, sideChats, stepLine
 } from './agents.js';
 
@@ -1062,7 +1062,9 @@ function addFromInvite() {
       const instr = el('pre', 'ag-ask-text', a.instructions || '(No instructions)');
       instr.tabIndex = 0;
       instr.setAttribute('aria-label', 'Its instructions');
-      shown.replaceChildren(who, el('div', 'ag-label', 'Instructions'), instr, can, el('p', 'ag-invite-ask', WORDS.willAsk), el('p', 'ag-invite-ask', WORDS.inviteMemory));
+      // That each change asks first, only for one that can change something.
+      const asks = canChange(a.tools) ? [el('p', 'ag-invite-ask', WORDS.willAsk)] : [];
+      shown.replaceChildren(who, el('div', 'ag-label', 'Instructions'), instr, can, ...asks, el('p', 'ag-invite-ask', WORDS.inviteMemory));
     };
     text.addEventListener('input', read);
     row.append(button('btn-cancel', 'Cancel', close), add);

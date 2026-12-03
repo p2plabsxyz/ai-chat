@@ -314,6 +314,15 @@ export function mayDo (tools) {
 }
 
 /**
+ * Whether an agent can change anything (write a note, open a tab), so an
+ * invite says each change asks first. One that only answers or reads
+ * changes nothing.
+ */
+export function canChange (tools) {
+  return tools?.writeNotes === true || tools?.openTabs === true
+}
+
+/**
  * The note under an agent's name about the model it would run on, or '':
  * model is what PeerSky answered ({ ok, weak } or { ok: false, reason,
  * device }).
