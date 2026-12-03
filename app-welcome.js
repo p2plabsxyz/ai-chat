@@ -56,6 +56,25 @@ export function needsModel (info) {
   return !info || !Array.isArray(info.models) || info.models.length === 0
 }
 
+/** What the welcome says of a question kept in the message box. */
+export const KEPT_QUESTION = 'Your question is waiting in the message box: get a model, then send it.'
+
+/**
+ * A question typed on the home page waits in the message box while no model
+ * can answer it, and the welcome, shown over the page the first time, hides
+ * the box: it says so under its lead. Whether it showed.
+ */
+export function welcomeKeepsQuestion () {
+  const header = document.querySelector('.peersky-welcome:not(.is-leaving) .peersky-welcome__header')
+  if (!header || header.querySelector('.peersky-welcome__kept')) return false
+  const note = document.createElement('p')
+  note.className = 'peersky-welcome__lead peersky-welcome__kept'
+  note.style.marginTop = '8px'
+  note.textContent = KEPT_QUESTION
+  header.appendChild(note)
+  return true
+}
+
 // With AI off the page is only a note: the welcome waits for AI to be on.
 if (typeof document !== 'undefined' && !isAiOff()) {
   // With no model yet, the button goes straight to where one is got, in a

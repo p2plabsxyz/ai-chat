@@ -23,7 +23,7 @@ import { memoryAbout } from './memory.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
 import { isAiOff } from './ai-off.js';
-import { needsModel } from './app-welcome.js';
+import { needsModel, welcomeKeepsQuestion } from './app-welcome.js';
 import { SITE_MAX_TOKENS, SITE_RULES, asksForSite } from './site.js';
 import { showSite } from './site-card.js';
 import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
@@ -200,6 +200,7 @@ async function askFromHome() {
     showDraft(question);
     saveDraft(currentSessionId, question);
     promptBox.focus();
+    welcomeKeepsQuestion();
     return;
   }
   send(question);
