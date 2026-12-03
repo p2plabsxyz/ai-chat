@@ -13,7 +13,7 @@
 
 import { liveMarkdown, patchChildren, renderMarkdown } from './markdown.js';
 import { followList } from './queue.js';
-import { cleanRoute, routeLabel, waitText } from './route.js';
+import { answerLine, cleanRoute, waitText } from './route.js';
 import { readFile } from './files.js';
 import { askCard as sharedAskCard } from './ask-card.js';
 import { cleanName } from './attachments.js';
@@ -287,7 +287,7 @@ function userMessage(text) {
 
 // An answer: its steps in plain words, what it asks, its words, and a
 // note when it stopped short.
-function answerMessage(agent) {
+function answerMessage() {
   const div = el('div', 'message msg-assistant ag-answer');
   div.dataset.role = 'assistant';
   const role = el('div', 'msg-role');
@@ -310,11 +310,11 @@ function answerMessage(agent) {
   div.append(role, weak, stepsEl, askBox, status, bubble, note, actions);
   const msg = {
     el: div, role, weak, stepsEl, askBox, status, bubble, note, steps: [], text: '', model: '', route: null, failed: false,
+    // The model, then where it ran, as above AI Chat's answers and an
+    // agent's on the phone: "Qwen3.5 4B · On Studio".
     setRole() {
-      const parts = [agent?.name || 'Agent'];
-      if (msg.model) parts.push(msg.model);
-      if (msg.route) parts.push(routeLabel(msg.route));
-      role.textContent = parts.join(' · ');
+      role.textContent = answerLine(msg.route, msg.model);
+      role.hidden = !role.textContent;
     },
     setSteps(list) {
       msg.steps = list;
@@ -384,8 +384,8 @@ function siteCard(msg, agentId, chatId, saved = null) {
 }
 
 // A kept answer, drawn from the chat's record.
-function keptAnswer(agent, record, { pending = false, running = false } = {}) {
-  const msg = answerMessage(agent);
+function keptAnswer(record, { pending = false, running = false } = {}) {
+  const msg = answerMessage();
   const route = record.route ? cleanRoute(record.route) : null;
   msg.model = route?.model || '';
   msg.route = route;
@@ -457,7 +457,7 @@ async function send(given, { resume = false, again = null, voice = false } = {})
     const last = box.lastElementChild;
     const steps = last?._msg?.steps || [];
     last?.remove();
-    msg = answerMessage(agent);
+    msg = answerMessage();
     msg.setSteps(steps);
   } else if (again) {
     // As PeerSky keeps it from now on: the question, with its new words for
@@ -471,11 +471,11 @@ async function send(given, { resume = false, again = null, voice = false } = {})
       foldLong(bubble, again.text);
     }
     for (const m of items.slice(at + 1)) m.remove();
-    msg = answerMessage(agent);
+    msg = answerMessage();
   } else {
     question = userMessage(text);
     box.appendChild(question);
-    msg = answerMessage(agent);
+    msg = answerMessage();
   }
   msg.el._msg = msg;
   msg.setStatus('Thinking…');
@@ -712,7 +712,7 @@ async function enter(agentId, chatId = null) {
       if (record?.role === 'user') box.appendChild(userMessage(String(record.content || '')));
       else if (record?.role === 'assistant') {
         const last = i === records.length - 1;
-        const msg = keptAnswer(agent, record, { pending: last && kept.pending === true, running: last && kept.running === true });
+        const msg = keptAnswer(record, { pending: last && kept.pending === true, running: last && kept.running === true });
         msg.el._msg = msg;
         if (!record.stopped) siteCard(msg, agentId, id, record.site);
         box.appendChild(msg.el);

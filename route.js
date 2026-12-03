@@ -56,18 +56,23 @@ export function withServed (route, served) {
 }
 
 /**
- * How a split ran, under its answer: "Split: MacBook 40 layers (19.8 GB) ·
- * Studio 40 layers (19.6 GB)", the layers each device ran and its part of
- * the model. '' for an answer one device ran.
+ * How a split ran, under its answer, as PeerSky on the phone says it:
+ * "Layers per device: MacBook 40 (19.8 GB) · Studio 40 (19.6 GB)", the
+ * layers each device ran and its part of the model. '' for an answer one
+ * device ran.
  */
 export function splitText (route) {
-  const list = (Array.isArray(route?.devices) ? route.devices : []).filter((d) => Number.isInteger(d.layers))
+  const list = layered(route)
   if (list.length < 2) return ''
-  return 'Split: ' + list.map((d) => {
-    const name = d.name || (d.self ? 'This computer' : 'Another device')
-    const layers = `${d.layers} ${d.layers === 1 ? 'layer' : 'layers'}`
-    return d.modelBytes > 0 ? `${name} ${layers} (${(d.modelBytes / GB).toFixed(1)} GB)` : `${name} ${layers}`
+  return 'Layers per device: ' + list.map((d) => {
+    const name = `${d.name || (d.self ? 'This computer' : 'Another device')} ${d.layers}`
+    return d.modelBytes > 0 ? `${name} (${(d.modelBytes / GB).toFixed(1)} GB)` : name
   }).join(' \u00B7 ')
+}
+
+// The devices of a route that say which layers they ran.
+function layered (route) {
+  return (Array.isArray(route?.devices) ? route.devices : []).filter((d) => Number.isInteger(d.layers))
 }
 
 export function isSplit (route) {
@@ -89,12 +94,31 @@ export function whereText (route) {
   return `on ${route.executorName || 'another device'}`
 }
 
-// The same for an answer's label, after "Assistant": "Studio Mac".
-export function routeLabel (route) {
-  if (route.public) return 'Public mesh'
-  if (isSplit(route)) return `Split across ${route.stages.length} devices`
-  if (route.local) return 'This computer'
-  return route.executorName || 'Another device'
+/**
+ * Where an answer ran, above it, as PeerSky on the phone says it: "On this
+ * computer", "On Studio Mac", "On Studio Mac, split across 3 devices" when
+ * its layers ran on several (as planned, or as the device it went to split
+ * it), "On the public mesh", and ", from disk" when the device that ran it
+ * read experts from its disk. '' with no route.
+ */
+export function answerWhere (route) {
+  if (!route) return ''
+  const devices = Math.max(isSplit(route) ? route.stages.length : 0, layered(route).length)
+  const device = route.local ? 'this computer' : route.executorName || 'another device'
+  const where = route.public
+    ? 'On the public mesh'
+    : devices > 1 ? `On ${device}, split across ${devices} devices` : `On ${device}`
+  return route.storage ? `${where}, from disk` : where
+}
+
+/**
+ * The line above an answer, as on the phone: the model, then where it ran,
+ * "Qwen3.5 4B · On Studio Mac". '' when PeerSky says neither.
+ * @param {object|null} route cleanRoute's
+ * @param {string} [model] The model's name, when the route has none.
+ */
+export function answerLine (route, model = '') {
+  return [route?.model || model, answerWhere(route)].filter(Boolean).join(' \u00B7 ')
 }
 
 // The devices of a split, by name.

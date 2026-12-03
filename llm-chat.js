@@ -7,7 +7,7 @@ import {
 import { FileProblem, keptCopy, keptPicture, problemLines, readFile, shrinkPicture, thumbOf } from './files.js';
 import { openFileView } from './file-view.js';
 import { followList, phaseAfter, whenSent } from './queue.js';
-import { cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, routeLabel, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
+import { answerLine, cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { speechLang } from './voice.js';
 import { cannotText, copyButton, copyText, editAction, errorText, foldLong, growingBox, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
@@ -1166,8 +1166,10 @@ function buildPrintHtml(title) {
       ? `<div class="sources"><div class="sources-title">Sources</div><ol>${bubble._sources.map(s =>
         `<li value="${s.n}"><a href="${esc(s.url)}">${esc(s.title)}</a> <span class="host">${esc(s.host)}</span></li>`).join('')}</ol></div>`
       : '';
+    // An answer's line as the chat shows it: the model and where it ran.
+    const role = isUser ? 'You' : m.querySelector('.msg-role')?.textContent || '';
     return `<div class="msg ${isUser ? 'user' : 'assistant'}">
-  <div class="role">${isUser ? 'You' : 'Assistant'}</div>
+  ${role ? `<div class="role">${esc(role)}</div>` : ''}
   ${note}<div class="bubble${bubble.classList.contains('md') ? ' md' : ''}">${body}</div>${sources}
 </div>`;
   }).join('\n');
@@ -1619,7 +1621,7 @@ function addMessage(role, content, save = true, route = null, attached = null, w
 
   const roleEl = document.createElement('div');
   roleEl.className = 'msg-role';
-  roleEl.textContent = role === 'user' ? 'You' : 'Assistant';
+  if (role === 'user') roleEl.textContent = 'You';
 
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
@@ -1711,14 +1713,14 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   return div;
 }
 
-// Where this answer ran, after "Assistant" on its label, when PeerSky said,
-// with the model Automatic picked for it: "Assistant \u00B7 Qwen3 8B \u00B7 Studio",
-// and "From disk" when that device read experts from its disk.
+// The line above an answer, as PeerSky on the phone shows it: the model,
+// then where it ran, when PeerSky said, "Qwen3.5 4B \u00B7 On Studio"
+// (route.js answerLine). None before then.
 function setMessageRoute(div, route) {
   div._route = route || null;
   const roleEl = div.querySelector('.msg-role');
-  const parts = route ? ['Assistant', ...(route.model ? [route.model] : []), routeLabel(route), ...(route.storage ? ['From disk'] : [])] : ['Assistant'];
-  roleEl.textContent = parts.join(' \u00B7 ');
+  roleEl.textContent = answerLine(route);
+  roleEl.hidden = !roleEl.textContent;
   const names = route ? stageNames(route) : '';
   roleEl.title = names ? 'Split across ' + names : '';
   setContinued(div, route?.continued || []);
@@ -1742,7 +1744,8 @@ function setSplit(div, text) {
 }
 
 // A short note under an answer that another device carried on because the
-// one running it stopped: "Continued on Laptop".
+// one running it stopped, as the phone says it: "Continued on Laptop", the
+// device that carried it on last.
 function setContinued(div, names) {
   let note = div.querySelector('.msg-note');
   if (!names.length) {
@@ -1754,7 +1757,7 @@ function setContinued(div, names) {
     note.className = 'msg-note';
     div.querySelector('.msg-bubble').after(note);
   }
-  note.textContent = 'Continued on ' + names.map(name => name || 'another device').join(', then ');
+  note.textContent = 'Continued on ' + (names[names.length - 1] || 'another device');
 }
 
 // The send button: Stop while an answer comes and there is nothing new to
