@@ -99,11 +99,11 @@ async function readPicture (file, name, head, svg) {
 }
 
 /**
- * A picture already read, drawn smaller when its longer side is over `side`,
- * so that many fit what the model reads at once.
+ * A picture already read, drawn again as a JPEG at most `side` on its
+ * longer side: smaller, so that many fit what the model reads at once, or
+ * at its size, in fewer bytes than a PNG.
  */
 export async function shrinkPicture (item, side) {
-  if (Math.max(item.width, item.height) <= side) return item
   const image = await loadImage(item.dataUrl)
   const size = scaledSize(item.width, item.height, side)
   return { ...item, dataUrl: drawJpeg(image, size.width, size.height, 0.85), width: size.width, height: size.height }

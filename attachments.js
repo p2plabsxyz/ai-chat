@@ -259,14 +259,42 @@ export function pictureTokens (width, height) {
   return Math.max(576, Math.ceil(w / 28) * Math.ceil(h / 28)) + 16
 }
 
+// What a picture takes in a question, as planFiles counts it: its tokens at
+// this size, and its name in the list of pictures.
+function pictureNeed (item, width = item.width, height = item.height) {
+  return pictureTokens(width, height) + textTokens(cleanName(item.name)) + 2
+}
+
 // The longest side pictures may have so that `count` of them fit in
-// `tokens`, between MIN_PICTURE_SIDE and PICTURE_SIDE.
-export function pictureSide (count, tokens) {
+// `tokens`, between MIN_PICTURE_SIDE and PICTURE_SIDE. aspect: the shorter
+// side over the longer, so a wide screenshot is not drawn as small as a
+// square picture would need.
+export function pictureSide (count, tokens, aspect = 1) {
   if (!(count > 0)) return PICTURE_SIDE
   const each = Math.max(0, tokens) / count
+  const ratio = Math.min(1, Math.max(0.01, Number(aspect) || 1))
   let side = PICTURE_SIDE
-  while (side > MIN_PICTURE_SIDE && pictureTokens(side, side) > each) side -= 56
+  while (side > MIN_PICTURE_SIDE && pictureTokens(side, Math.round(side * ratio)) > each) side -= 56
   return Math.max(MIN_PICTURE_SIDE, side)
+}
+
+/**
+ * The room pictures keep before the chat's oldest messages: the question's
+ * own at the size they go at most (PICTURE_SIDE), the earlier ones that go
+ * again at the size kept for follow-ups (KEPT_SIDE), each at its own size
+ * when smaller, together at most half of what the model reads at once.
+ * With a long chat they used to get only what its words left, too little
+ * to read a screenshot's small print.
+ * @param {{ now?: Array<{ width: number, height: number }>, earlier?: Array<{ width: number, height: number }> }} pictures
+ * @param {number} [contextTokens]
+ */
+export function pictureRoom ({ now = [], earlier = [] } = {}, contextTokens) {
+  const room = (side) => (n, p) => {
+    const size = scaledSize(p.width, p.height, side)
+    return n + pictureNeed(p, size.width, size.height)
+  }
+  const want = earlier.reduce(room(KEPT_SIDE), now.reduce(room(PICTURE_SIDE), 0))
+  return Math.min(want, Math.floor(budgetFor({ contextTokens }).tokens / 2))
 }
 
 // A picture's size once its longer side is at most `side`.
@@ -495,23 +523,20 @@ export function pickPassages (text, question, tokens) {
  * @param {Array<{ name: string, kind: 'text'|'image', text?: string, dataUrl?: string, width?: number, height?: number, page?: number }>} items
  * @param {{ tokens: number, bytes: number, parts: number, text: number }} budget
  * @param {{ question?: string }} [opts] The question the files go with.
- * @returns {{ take: Array<object>, cut: string[], read: Array<object>, left: string[], rest: object }}
+ * @returns {{ take: Array<object>, left: string[], rest: object }}
  *   take: the items that go, one read in part with its shorter text and
- *   cut: true. cut: files read only in part when attached. read: the long
- *   files read in part here, { name, share, pages, matched } (pickPassages).
- *   rest: the budget they leave, for older files.
+ *   cut: true. left: the names of those that do not. rest: the budget they
+ *   leave, for older files.
  */
 export function planFiles (items, budget, { question = '' } = {}) {
   let { tokens, bytes, parts, text: chars } = budget
   const cost = items.map((item) => {
     // A picture is named in the text too (messageContent).
-    if (item.kind === 'image') return { tokens: pictureTokens(item.width, item.height) + textTokens(cleanName(item.name)) + 2, bytes: String(item.dataUrl || '').length + utf8Length(cleanName(item.name)) + 64, chars: cleanName(item.name).length + 2, parts: 1 }
+    if (item.kind === 'image') return { tokens: pictureNeed(item), bytes: String(item.dataUrl || '').length + utf8Length(cleanName(item.name)) + 64, chars: cleanName(item.name).length + 2, parts: 1 }
     const block = fileBlock(item.name, item.text || '', item.cut === true)
     return { tokens: textTokens(block) + 4, bytes: Math.ceil(utf8Length(block) * 1.1) + 16, chars: block.length + 2, parts: 0 }
   })
   const chosen = new Map()
-  const cut = []
-  const read = []
   // A PDF's pages as pictures go after every file's text: the words of a
   // paper matter more than pictures of its pages.
   const bySize = items.map((_, i) => i).filter((i) => !items[i].page).sort((a, b) => cost[a].tokens - cost[b].tokens || a - b)
@@ -519,8 +544,6 @@ export function planFiles (items, budget, { question = '' } = {}) {
     const c = cost[i]
     if (c.tokens > tokens || c.bytes > bytes || c.chars > chars || c.parts > parts) continue
     chosen.set(i, items[i])
-    // Read in part already: a file longer than the message box keeps.
-    if (items[i].cut === true) cut.push(items[i].name)
     tokens -= c.tokens
     bytes -= c.bytes
     chars -= c.chars
@@ -537,7 +560,6 @@ export function planFiles (items, budget, { question = '' } = {}) {
     if (!picked?.text.trim()) continue
     const block = fileBlock(item.name, picked.text, true)
     chosen.set(i, { ...item, text: picked.text, cut: true })
-    read.push({ name: item.name, share: picked.share, pages: picked.pages || 0, matched: picked.matched })
     tokens -= textTokens(block) + 4
     bytes -= Math.ceil(utf8Length(block) * 1.1) + 16
     chars -= block.length + 2
@@ -559,69 +581,13 @@ export function planFiles (items, budget, { question = '' } = {}) {
     if (chosen.has(i)) take.push(chosen.get(i))
     else left.push(item.name)
   }
-  return { take, cut, read, left, rest: { tokens: Math.max(0, tokens), bytes: Math.max(0, bytes), parts, text: Math.max(0, chars) } }
+  return { take, left, rest: { tokens: Math.max(0, tokens), bytes: Math.max(0, bytes), parts, text: Math.max(0, chars) } }
 }
 
 // "s.pdf, page 3" as its file and page.
 function pageOf (name) {
   const m = /^(.*), page (\d+)$/.exec(name)
   return m ? { file: m[1], page: Number(m[2]) } : null
-}
-
-/**
- * What a question's note says about its files, one short line each: the
- * long files read in part, the files left out (each named once), and the
- * pages of a PDF that did not go as pictures. gone: pictures from earlier
- * in the chat whose copies are no longer kept.
- * @param {{ left?: string[], cut?: string[], read?: Array<{ name: string, share: number, pages: number, matched: boolean }>, noVision?: string[], gone?: string[] }} notes
- * @param {{ moreContext?: number, files?: number }} [opts] moreContext:
- *   how many tokens the model and this computer could read at once.
- */
-export function fileNoteLines ({ left = [], cut = [], read = [], noVision = [], gone = [], room = null } = {}, { moreContext = 0 } = {}) {
-  const lines = []
-  // What the model did not read so that the files would fit.
-  const skipped = Number.isInteger(room?.messages) && room.messages > 0 ? room.messages : 0
-  const unread = [
-    ...(skipped ? [skipped === 1 ? 'the oldest message of this chat' : `the ${skipped} oldest messages of this chat`] : []),
-    ...(room?.memory ? ['what it remembers of other chats'] : [])
-  ]
-  if (unread.length) lines.push(`To make room for ${left.length ? 'what fit' : 'this'}, the model did not read ${unread.join(' or ')}.`)
-  const unique = (list) => [...new Set(list.map(cleanName))]
-  const more = moreContext > 0
-    ? ` Your model and this computer can read more at once: raise Context length to ${moreContext.toLocaleString('en-US')} in Settings > AI / LLMs.`
-    : ''
-  for (const [n, r] of read.entries()) {
-    const name = cleanName(r.name)
-    const what = read.length > 1 ? name : (r.pages ? 'This PDF' : 'This file')
-    const how = r.matched ? 'the parts that best match your question' : 'its start and parts from across it'
-    const much = r.pages
-      ? `about ${Math.max(1, Math.round(r.share * r.pages))} of ${r.pages} pages`
-      : `about ${Math.max(1, Math.round(r.share * 100))}% of it`
-    // A bigger context is said once, on the last of them.
-    lines.push(`${what} is long, so the model read ${how} (${much}).${n === read.length - 1 ? more : ''}`)
-  }
-  const cutNames = unique(cut)
-  if (cutNames.length) lines.push(`${nameList(cutNames)} ${cutNames.length > 1 ? 'were' : 'was'} cut short to fit what the model reads at once.`)
-  const pages = new Map()
-  const whole = []
-  for (const name of left) {
-    const p = pageOf(name)
-    if (p) pages.set(p.file, [...(pages.get(p.file) || []), p.page])
-    else whole.push(name)
-  }
-  const wholeNames = unique(whole)
-  if (wholeNames.length) lines.push(`${nameList(wholeNames)} did not fit what the model reads at once, so the model did not see ${wholeNames.length > 1 ? 'them' : 'it'}.`)
-  for (const [file, list] of pages) {
-    const name = cleanName(file)
-    // Its text went (or was named above): only the pictures of its pages are missing.
-    if (wholeNames.includes(name)) continue
-    lines.push(`Pictures of ${list.length === 1 ? 'a page' : `${list.length} pages`} of ${name} did not fit, so the model went by its text.`)
-  }
-  const noVisionNames = unique(noVision)
-  if (noVisionNames.length) lines.push(`${nameList(noVisionNames)}: this model does not read pictures, so ${noVisionNames.length > 1 ? 'they were' : 'it was'} left out.`)
-  const goneNames = unique(gone)
-  if (goneNames.length) lines.push(`${nameList(goneNames)} from earlier ${goneNames.length > 1 ? 'are' : 'is'} no longer kept, so the model went by what it said about ${goneNames.length > 1 ? 'them' : 'it'}.`)
-  return lines
 }
 
 /**
@@ -643,17 +609,43 @@ export function picturesAgain (questions, count = EARLIER_PICTURES) {
   return picked
 }
 
+// The names of files not shown, each once. A PDF's pages that did not go
+// as pictures are one name for them all, unless the PDF itself is named.
+function unseenNames (names) {
+  const list = [...new Set(names.filter((n) => !pageOf(n)).map(cleanName))]
+  const pages = new Map()
+  for (const { file } of names.map(pageOf).filter(Boolean)) pages.set(cleanName(file), (pages.get(cleanName(file)) || 0) + 1)
+  for (const [file, n] of pages) if (!list.includes(file)) list.push(n === 1 ? `a picture of a page of ${file}` : `pictures of ${n} pages of ${file}`)
+  return list
+}
+
 /**
- * What the model is told of earlier files that do not go with a question,
- * so it answers from what it said about them rather than that it cannot
- * see them. '' for none.
- * @param {Array<{ name: string, kind: string }>} files
+ * What the model is told of attached files it cannot see with a question,
+ * first in the question's text, so its answer says so in plain words when
+ * it matters: this question's files that do not go (no room was left
+ * beside the chat, or the model reads no pictures), and earlier ones not
+ * sent again, which it knows only from what it said of them. Worded as a
+ * 4B model follows it best: asked about an earlier screenshot it was not
+ * sent, it said so 3 times in 5 where "was not sent again" got 0 in 3,
+ * and took the code of another picture. '' for none.
+ * @param {{ now?: Array<{ name: string, why: 'room'|'pictures' }>, earlier?: Array<{ name: string }> }} files
  */
-export function earlierNote (files) {
-  if (!files.length) return ''
-  const many = files.length > 1
-  const what = files.every((f) => f.kind === 'image') ? 'picture' : 'file'
-  return `[Earlier ${what}${many ? 's' : ''} ${nameList(files.map((f) => f.name))} ${many ? 'were' : 'was'} not sent again; if asked about ${many ? 'them' : 'it'}, answer from what you said before]`
+export function unseenNote ({ now = [], earlier = [] } = {}) {
+  const lines = []
+  let count = 0
+  const many = (names) => names.length > 1 || names.some((n) => n.startsWith('pictures of '))
+  for (const [why, reason] of [['room', (more) => `${more ? 'they' : 'it'} did not fit with the rest of this chat`], ['pictures', () => 'this model reads no pictures']]) {
+    const names = unseenNames(now.filter((f) => f.why === why).map((f) => f.name))
+    if (!names.length) continue
+    lines.push(`You cannot see ${nameList(names)}: ${reason(many(names))}.`)
+    count += many(names) ? 2 : 1
+  }
+  const before = [...new Set(earlier.map((f) => cleanName(f.name)))]
+  if (before.length) {
+    lines.push(`You cannot see ${nameList(before)} now, only what you said of ${many(before) ? 'them' : 'it'} before.`)
+    count += before.length
+  }
+  return lines.length ? `[${lines.join(' ')} If the question needs more of ${count > 1 ? 'them' : 'it'}, say so plainly.]` : ''
 }
 
 /**
@@ -661,7 +653,7 @@ export function earlierNote (files) {
  * list of parts, the text first.
  * @param {string} prompt
  * @param {Array<object>} items As planFiles takes them.
- * @param {string} [note] A word on earlier files first (earlierNote).
+ * @param {string} [note] A word on files not shown, first (unseenNote).
  */
 export function messageContent (prompt, items = [], note = '') {
   const texts = items.filter((i) => i.kind !== 'image').map((i) => fileBlock(i.name, i.text || '', i.cut === true))

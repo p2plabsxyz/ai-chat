@@ -1,8 +1,8 @@
 import { liveMarkdown, patchChildren, renderMarkdown, splitThink } from './markdown.js';
 import { createModelMenu } from './model-menu.js';
 import {
-  MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES,
-  budgetFor, cleanAttached, cleanName, earlierNote, fileNoteLines, firstKept, messageContent, nameList, pictureSide, picturesAgain, planFiles, sizeText, textTokens, typeText, utf8Length
+  MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES, MIN_PICTURE_SIDE,
+  budgetFor, cleanAttached, cleanName, firstKept, messageContent, nameList, pictureRoom, pictureSide, pictureTokens, picturesAgain, planFiles, sizeText, textTokens, typeText, unseenNote, utf8Length
 } from './attachments.js';
 import { FileProblem, keptCopy, keptPicture, problemLines, readFile, shrinkPicture, thumbOf } from './files.js';
 import { openFileView } from './file-view.js';
@@ -427,8 +427,6 @@ function messageRecord(m) {
   if (m._map) rec.map = m._map;
   // The links its site was published to.
   if (m._site) rec.site = m._site;
-  // What the model did not see of its files, said under it.
-  if (m._filesNote) rec.filesNote = m._filesNote;
   // The steps it took in the chat's folder.
   if (m._folderSteps?.length) rec.steps = m._folderSteps;
   return rec;
@@ -1684,7 +1682,6 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   // its first lines and Read more; an answer is never folded.
   if (role === 'user' && !content && filesEl) bubble.hidden = true;
   if (role === 'user') foldLong(bubble, content);
-  if (role === 'user' && typeof extra?.filesNote === 'string') setFilesNote(div, extra.filesNote.slice(0, 2000));
   if (role === 'user' && extra?.unkept === true) div._unkept = true;
   if (role === 'assistant') {
     setMessageRoute(div, cleanRoute(route));
@@ -1884,21 +1881,29 @@ const NOTHING_FIT = 'None of the files fit what the model reads at once. Attach 
 // whether the model is likely still loaded (start.js slowAfter).
 let lastWords = { at: 0, model: '' };
 
-// A picture drawn smaller is kept, so the next question does not draw it again.
-async function shrunk(item, side) {
-  if (Math.max(item.width, item.height) <= side) return item;
-  if (item._small?.side === side) return item._small.item;
-  const small = await shrinkPicture(item, side);
-  item._small = { side, item: small };
-  return small;
+// A picture drawn smaller, or as a JPEG when it is more bytes than its
+// share, is kept, so the next question does not draw it again. One that is
+// still too many bytes is drawn smaller again, down to the least a model
+// reads well.
+async function shrunk(item, side, bytes = Infinity) {
+  const full = Math.max(item.width, item.height);
+  let at = Math.min(side, full);
+  if (at === full && item.dataUrl.length <= bytes) return item;
+  for (;;) {
+    if (item._small?.side !== at) item._small = { side: at, item: await shrinkPicture(item, at) };
+    if (item._small.item.dataUrl.length <= bytes || at <= MIN_PICTURE_SIDE) return item._small.item;
+    at = Math.max(MIN_PICTURE_SIDE, Math.floor(at * 0.75));
+  }
 }
 
 /**
  * The messages for a question, with as many files as fit what the model
  * reads at once and what a request may carry (4 MB to another device). The
- * files of the messages since the last answer come first; older ones go
- * along while there is room, as they did before.
- * @returns {Promise<{ messages: Array<object>, notes: Map, noVision: Map, empty: boolean }>}
+ * files of the messages since the last answer come first, then the
+ * pictures of earlier questions that go again; older files go along while
+ * there is room, as they did before. What does not go is named to the
+ * model first in the question (unseenNote).
+ * @returns {Promise<{ messages: Array<object>, noVision: Map, empty: boolean, missed: number[], files: boolean, lean: boolean }>}
  */
 // chat: the answer's own chat's messages, as they were when it started:
 // the person may be in another chat by the time this runs.
@@ -1910,51 +1915,73 @@ async function buildRequest(system, info, answerEl, search = false, chat = null,
   let lastAnswer = -1;
   all.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
   const fresh = all.slice(lastAnswer + 1).filter(m => m.dataset.role === 'user');
-  // The question's own files come first. When they do not fit beside the
-  // whole chat, the chat's oldest messages are left out, then the memory
-  // (lean: the system text without it), until they do. A long chat used to
-  // keep every old message and leave out the picture just sent.
+  // The question's own files, and the earlier pictures that go again, come
+  // first. When they do not fit beside the whole chat, the chat's oldest
+  // messages are left out, then the memory (lean: the system text without
+  // it), until they do. A long chat used to keep every old message and
+  // leave out the picture just sent, or the one a follow-up was about.
   const firstFresh = all.indexOf(fresh[0]);
+  // Earlier questions' pictures go again, the newest few (picturesAgain).
+  const answered = all.slice(0, lastAnswer + 1).filter(m => m.dataset.role === 'user' && m._attached?.length);
+  const again = picturesAgain(answered.map(m => m._attached));
+  const vision = info?.vision === true;
+  // Those with a copy to send, and the question's own (not a PDF's pages).
+  const pictures = (m) => (m._files || []).filter(i => i.kind === 'image' && m._attached?.[i.att]?.kind === 'image' && (fresh.includes(m) || again.has(m._attached[i.att])));
   // A long chat leaves out its oldest messages, files or not, as the phone
   // does. With the globe on the pages get what is left, never less than a
-  // search's least (src/llm/search.js MIN_SOURCE_CHARS).
-  const start = firstKept(all.map(m => ({ role: m.dataset.role, text: bubbleText(m.querySelector('.msg-bubble')) })), {
+  // search's least (src/llm/search.js MIN_SOURCE_CHARS). Pictures keep room
+  // to be read first (pictureRoom), beside the room kept for pages with
+  // files (requestFor).
+  const texts = all.map(m => ({ role: m.dataset.role, text: bubbleText(m.querySelector('.msg-bubble')) }));
+  const pages = (room) => (!search ? 0 : room ? (search === 'files' ? FILES_WEB_RESERVE : WEB_RESERVE).tokens : MIN_PAGES_TOKENS);
+  const from = (room) => firstKept(texts, {
     last: firstFresh < 0 ? all.length - 1 : firstFresh,
     contextTokens: info?.contextTokens,
-    usedTokens: textTokens(system) + 8 + (search ? MIN_PAGES_TOKENS : 0),
+    usedTokens: textTokens(system) + 8 + pages(room) + room,
     answerTokens
   });
-  let request = null;
+  const most = from(0);
+  const start = vision ? from(pictureRoom({ now: fresh.flatMap(pictures), earlier: answered.flatMap(pictures) }, info?.contextTokens)) : most;
+  // The earlier ones that can go are wanted: one whose question was left
+  // out to make room is missed all the same.
+  const wanted = vision ? answered.filter(m => all.indexOf(m) >= most).flatMap(m => pictures(m).map(i => ({ m, att: i.att }))) : [];
+  const end = Math.max(start, firstFresh);
+  // The first that fits with room for the pictures. When none does, they
+  // cannot fit at any size, and the one that leaves out the fewest of the
+  // question's files, then of those pictures, goes, with the most of the
+  // chat, so the model still has what it said of them.
+  let best = null;
   for (const text of lean && lean !== system ? [system, lean] : [system]) {
-    for (let skip = start; skip <= Math.max(start, firstFresh); skip++) {
-      request = await requestFor(text, info, all.slice(skip), fresh, search);
-      request.skipped = skip;
-      request.lean = text !== system;
-      if (request.fits || !fresh.some(m => m._files?.length)) return withRoomNote(request, fresh);
+    const tried = new Map();
+    const at = async (skip) => {
+      if (!tried.has(skip)) {
+        const request = await requestFor(text, info, all.slice(skip), { fresh, search, again, wanted });
+        request.lean = text !== system;
+        tried.set(skip, request);
+      }
+      return tried.get(skip);
+    };
+    for (let skip = start; skip <= end; skip++) {
+      const request = await at(skip);
+      if (!request.missed[0] && !request.missed[1]) return request;
+    }
+    for (let skip = most; skip <= end; skip++) {
+      const request = await at(skip);
+      const [own, earlier] = request.missed;
+      if (!best || own < best.missed[0] || (own === best.missed[0] && earlier < best.missed[1])) best = request;
     }
   }
-  return withRoomNote(request, fresh);
+  return best;
 }
 
-// The question's note says what was left out to make room for its files.
-function withRoomNote(request, fresh) {
-  const last = fresh[fresh.length - 1];
-  if (last && (request.skipped || request.lean) && request.notes.has(last)) {
-    request.notes.get(last).room = { messages: request.skipped, memory: request.lean };
-  }
-  return request;
-}
-
-async function requestFor(system, info, els, fresh, search) {
+async function requestFor(system, info, els, { fresh, search, again, wanted }) {
   const vision = info?.vision === true;
   const remote = modelMenu.builtin && mayLeave(cleanRoute(info?.route), info);
   const texts = els.map(m => bubbleText(m.querySelector('.msg-bubble')));
   let lastAnswer = -1;
   els.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
   const older = els.slice(0, lastAnswer + 1).filter(m => m._files?.length);
-  // Earlier questions' pictures go again, the newest few (picturesAgain).
   const earlier = els.slice(0, lastAnswer + 1).filter(m => m.dataset.role === 'user' && m._attached?.length);
-  const again = picturesAgain(earlier.map(m => m._attached));
   // The question being answered: an earlier file's parts are picked for it
   // too, so a follow-up about another part of a long PDF finds it.
   const asked = fresh.length ? texts[els.indexOf(fresh[fresh.length - 1])] : '';
@@ -1973,25 +2000,42 @@ async function requestFor(system, info, els, fresh, search) {
     usedBytes += Math.ceil(utf8Length(t) * 1.1) + 32;
   }
   let budget = budgetFor({ contextTokens: info?.contextTokens, usedTokens, remote, usedBytes });
+  // What each message sends: its own files, an earlier one's those that go
+  // again, and pictures only to a model that reads them.
+  const sends = (m) => {
+    const items = fresh.includes(m) ? m._files || [] : (m._files || []).filter(i => i.kind !== 'image' || m._attached?.[i.att]?.kind !== 'image' || again.has(m._attached[i.att]));
+    return vision ? items : items.filter(i => i.kind !== 'image');
+  };
+  const isPicture = (i) => i.kind === 'image';
+  // Earlier pictures keep the least room a picture takes from the question's
+  // own, then share what is left evenly: one drawn large would leave the
+  // next none.
+  let earlierPictures = older.reduce((n, m) => n + sends(m).filter(isPicture).length, 0);
+  const least = pictureTokens(MIN_PICTURE_SIDE, MIN_PICTURE_SIDE);
   const taken = new Map();
-  const notes = new Map();
+  // This question's files that do not go, and why (unseenNote).
+  const unseen = [];
   const noVision = new Map();
   for (const m of [...fresh, ...older.slice().reverse()]) {
-    let items = m._files || [];
-    if (!items.length) continue;
     const isFresh = fresh.includes(m);
-    if (!isFresh) items = items.filter(i => i.kind !== 'image' || m._attached?.[i.att]?.kind !== 'image' || again.has(m._attached[i.att]));
-    if (!vision) {
-      const pictures = items.filter(i => i.kind === 'image');
-      if (pictures.length && isFresh) noVision.set(m, pictures.map(p => p.name));
-      items = items.filter(i => i.kind !== 'image');
+    const lost = isFresh && !vision ? (m._files || []).filter(isPicture) : [];
+    if (lost.length) {
+      noVision.set(m, lost.map(p => p.name));
+      unseen.push(...lost.map(p => ({ name: p.name, why: 'pictures' })));
     }
-    // Many pictures share what the text leaves: each drawn smaller.
-    const pictures = items.filter(i => i.kind === 'image');
-    if (pictures.length) {
-      const textNeed = items.reduce((n, i) => n + (i.kind === 'image' ? 0 : textTokens(i.text || '')), 0);
-      const side = pictureSide(pictures.length, budget.tokens - textNeed);
-      items = await Promise.all(items.map(i => (i.kind === 'image' ? shrunk(i, side) : i)));
+    let items = sends(m);
+    if (!items.length) continue;
+    // Many pictures share what the text leaves: each drawn smaller, and as
+    // a JPEG past its share of what the request may carry.
+    const pictures = items.filter(isPicture).length;
+    if (pictures) {
+      const textNeed = items.reduce((n, i) => n + (isPicture(i) ? 0 : textTokens(i.text || '')), 0);
+      const share = isFresh ? pictures : earlierPictures;
+      const room = budget.tokens - textNeed - (isFresh ? earlierPictures * least : 0);
+      const bytes = Math.floor(budget.bytes / (share + (isFresh ? earlierPictures : 0)));
+      const aspect = (i) => Math.min(i.width, i.height) / Math.max(i.width, i.height, 1);
+      items = await Promise.all(items.map(i => (isPicture(i) ? shrunk(i, pictureSide(share, room, aspect(i)), bytes) : i)));
+      if (!isFresh) earlierPictures -= pictures;
     }
     // Parts and text are bounded per message (the AI mesh's lib/body.js).
     const own = texts[els.indexOf(m)].length;
@@ -2000,10 +2044,10 @@ async function requestFor(system, info, els, fresh, search) {
     const plan = planFiles(items, { ...budget, parts: MAX_PARTS - 1, text: MAX_MESSAGE_TEXT - own }, { question });
     budget = plan.rest;
     taken.set(m, plan.take);
-    if (isFresh) notes.set(m, { left: plan.left, cut: plan.cut, read: plan.read });
+    if (isFresh) unseen.push(...plan.left.map(name => ({ name, why: 'room' })));
   }
 
-  // Earlier files that do not go: the question says so to the model.
+  // Files that do not go: the question says so to the model.
   const last = fresh[fresh.length - 1];
   let note = '';
   const build = () => [
@@ -2019,59 +2063,26 @@ async function requestFor(system, info, els, fresh, search) {
   for (const m of [...older, ...fresh]) {
     if (utf8Length(JSON.stringify(messages)) <= cap) break;
     const items = taken.get(m) || [];
-    const pictures = items.filter(i => i.kind === 'image');
+    const pictures = items.filter(isPicture);
     if (!pictures.length) continue;
-    taken.set(m, items.filter(i => i.kind !== 'image'));
-    notes.get(m)?.left.push(...pictures.map(p => p.name));
+    taken.set(m, items.filter(i => !isPicture(i)));
+    if (fresh.includes(m)) unseen.push(...pictures.map(p => ({ name: p.name, why: 'room' })));
     messages = build();
   }
   // Files alone, none of which fit: nothing to ask.
   const empty = fresh.length > 0 && fresh.every(m => !texts[els.indexOf(m)].trim() && !(taken.get(m) || []).length);
-  // Every file of the question went, whole or in part.
-  const fits = fresh.every(m => !(notes.get(m)?.left.length));
   // A file or picture, of this question or an earlier one, goes with it.
   const files = [...taken.values()].some(items => items.length > 0);
-  const unsent = earlier.flatMap(m => m._attached.flatMap((a, n) => ((taken.get(m) || []).some(i => i.att === n) ? [] : [{ a, kept: !!m._files?.some(i => i.att === n) }])));
-  note = earlierNote(unsent.map(u => u.a));
-  // A picture that would have gone again and did not: the question's note
-  // says why, as for its own files.
-  const missed = last ? unsent.filter(u => again.has(u.a)) : [];
+  const unsent = earlier.flatMap(m => m._attached.filter((a, n) => !(taken.get(m) || []).some(i => i.att === n)));
+  note = unseenNote({ now: unseen, earlier: unsent });
   if (note && last) messages = build();
-  if (missed.length) {
-    const why = (u) => (!u.kept ? 'gone' : vision ? 'left' : 'noVision');
-    const names = (reason) => missed.filter(u => why(u) === reason).map(u => u.a.name);
-    const own = notes.get(last) || { left: [], cut: [], read: [] };
-    notes.set(last, { ...own, left: [...own.left, ...names('left')], gone: names('gone') });
-    if (names('noVision').length) noVision.set(last, [...(noVision.get(last) || []), ...names('noVision')]);
-  }
-  return { messages, notes, noVision, empty, fits, files };
-}
-
-// Under a question: which of its files the model did not see, or read in
-// part (attachments.js fileNoteLines). Said there only, never above the
-// message box too, and kept with the question (messageRecord). moreContext:
-// what the model and this computer could read at once, when that is more
-// than now.
-function showFileNotes(notes, noVision, moreContext = 0) {
-  for (const m of new Set([...notes.keys(), ...noVision.keys()])) {
-    const { left = [], cut = [], read = [], gone = [], room = null } = notes.get(m) || {};
-    setFilesNote(m, fileNoteLines({ left, cut, read, noVision: noVision.get(m) || [], gone, room }, { moreContext }).join(' '));
-  }
-}
-
-function setFilesNote(m, text) {
-  let note = m.querySelector('.files-note');
-  m._filesNote = text || null;
-  if (!text) {
-    note?.remove();
-    return;
-  }
-  if (!note) {
-    note = document.createElement('div');
-    note.className = 'msg-note files-note';
-    m.querySelector('.msg-bubble').after(note);
-  }
-  note.textContent = text;
+  // What did not go: the question's own files (whole or in part they go),
+  // and the wanted earlier pictures.
+  const missed = [
+    unseen.filter(u => u.why === 'room').length,
+    wanted.filter(w => !(taken.get(w.m) || []).some(i => i.att === w.att && isPicture(i))).length
+  ];
+  return { messages, noVision, empty, missed, files };
 }
 
 // An answer that finished after its chat was left, saved where that chat
@@ -2695,7 +2706,6 @@ async function runInference() {
     const systemWith = (memory) => SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + site + memory + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : '');
     // Without the memory, for a question whose files need its room.
     const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, linked ? true : webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null, answerTokens: site ? SITE_MAX_TOKENS : 0 });
-    if (request) showFileNotes(request.notes, request.noVision, Number.isInteger(info?.moreContext) ? info.moreContext : 0);
     // A model that reads no pictures gets none: it reads the rest.
     if (request?.noVision?.size && !fromMemory) setDoing(stepFor(question, sent.filter(f => f.kind !== 'image')));
     if (request?.empty) throw new Error(NOTHING_FIT);
