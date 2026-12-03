@@ -3095,9 +3095,10 @@ function fullStop(text) {
 }
 
 // Errors that the AI settings fix: no model chosen yet, AI turned off, or
-// the device running the model left and none here has it.
+// the device running the model left and none here has it. When this
+// computer has it, the words say to try again, and Settings fixes nothing.
 function needsSettings(text) {
-  return /^(No model yet|LLM API is disabled|The device running this model left)/.test(text);
+  return /^(No model yet|LLM API is disabled|The device running this model left\. Get a model)/.test(text);
 }
 
 function showError(msgEl, text) {
