@@ -384,27 +384,38 @@ function pickExchanges (entries, question, { sessionId = '', least = 2 } = {}) {
   const asked = topicWords(text.slice(0, 4000))
   const back = pointsBack(text)
   const apps = appsAsked(text)
-  const recent = RECENT.test(text.slice(0, 4000))
+  const lastAsked = RECENT.test(text.slice(0, 4000))
   // About the person: what they said of themselves answers it, and nothing
   // else is mixed in.
-  if (asksAboutMe(text) && !apps.length && !recent) {
+  if (asksAboutMe(text) && !apps.length && !lastAsked) {
     const kept = selfFacts(entries, text, { sessionId })
     if (kept.length) return { kept, all: kept, apps, recent: false, latest: [], me: true }
   }
-  if (!asked.size && !back && !apps.length && !recent) return null
+  if (!asked.size && !back && !apps.length && !lastAsked) return null
   const all = exchangesOf(entries, { sessionId })
   const need = Math.max(1, least)
+  const counts = (words, named) => words >= need || named || (back && words >= 1)
+  const topics = topicsOf(text.slice(0, 4000))
   const picked = []
   for (const group of all) {
     let shared = 0
     let name = false
+    let about = 0
+    let aboutName = false
     for (const word of topicWords(group.text).keys()) {
       if (!asked.has(word)) continue
       shared++
       if (asked.get(word).name) name = true
+      if (!topics.has(word)) continue
+      about++
+      if (asked.get(word).name) aboutName = true
     }
-    if (shared >= need || name || (back && shared >= 1)) picked.push({ group, shared })
+    if (counts(shared, name)) picked.push({ group, shared, about: counts(about, aboutName) })
   }
+  // Asked about the last work, unless the question names what that was
+  // about and memory has it: "what did I ask about rivers?" wants the
+  // rivers chat, not the newest one.
+  const recent = lastAsked && !picked.some((p) => p.about)
   // The newest of the apps named, or of all for a question about the last
   // work, come before the closest.
   const appOf = (group) => group.entries[0]?.appId
@@ -426,7 +437,18 @@ function pickExchanges (entries, question, { sessionId = '', least = 2 } = {}) {
 }
 
 // Words that say a question asks about the past, not what it is about.
-const PAST = new Set('remember remembered recall recalled earlier previous previously said told wrote written asked mentioned talked discussed spoke suggested gave last latest newest recent recently lately worked working chat chats session sessions conversation conversations'.split(' '))
+const PAST = new Set('remember remembered recall recalled earlier previous previously said told wrote written asked mentioned talked discussed spoke suggested gave last latest newest recent recently lately work worked working done chat chats session sessions conversation conversations hour morning afternoon evening night tonight week weekend month year'.split(' '))
+
+// The words of a question that say what it is about, not when, in which app
+// or on which device: "river" of "what did I ask about rivers on my Studio
+// last week?", none of "what did I write in P2PMD?".
+function topicsOf (text) {
+  let value = text.replace(/\b(?:on|from) my \S+/gi, ' ')
+  for (const app of MEMORY_APPS) value = value.replace(new RegExp(app.says.source, 'gi'), ' ')
+  const out = topicWords(value)
+  for (const word of out.keys()) if (PAST.has(word)) out.delete(word)
+  return out
+}
 
 /**
  * What a question about the past is about, for the line AI Chat shows while
