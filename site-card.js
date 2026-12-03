@@ -6,10 +6,12 @@
 // so the site has an origin of its own, no PeerSky APIs and no way to the
 // chat, its memory or its files. It loads nothing from anywhere
 // (PREVIEW_CSP), and PeerSky keeps it from going anywhere
-// (src/llm/site-server.js guardPreviews). Open in new window serves the site
-// on this computer only, and nothing is published without a click.
+// (src/llm/site-server.js guardPreviews). Its scripts run only once the
+// person clicks Run (PREVIEW_SANDBOX): over WebRTC a script reaches any
+// server it names, which no rule on loading stops. Open in new window serves
+// the site on this computer only, and nothing is published without a click.
 
-import { PREVIEW_CSP, SITE_TYPES, siteDocument, siteFolder, siteOf, sitePageTitle, siteRecord } from './site.js';
+import { PREVIEW_CSP, PREVIEW_SANDBOX, RUN_SANDBOX, SITE_TYPES, siteDocument, siteFolder, siteHasScripts, siteOf, sitePageTitle, siteRecord } from './site.js';
 import { STORAGE_SHIM, publish } from '../peerpad/share.js';
 import { copyText } from './msg-actions.js';
 
@@ -56,8 +58,13 @@ export function showSite(msgEl, answer, saved = null, {
   const bar = el('div', 'site-bar');
   const label = el('span', 'site-name', name);
   const actions = el('span', 'site-actions');
+  const runBtn = siteHasScripts(site) ? button('Run') : null;
   const openBtn = button('Open in new window');
   const publishBtn = button('Publish');
+  if (runBtn) {
+    runBtn.title = 'Run the site\'s scripts in this preview';
+    actions.append(runBtn);
+  }
   if (openSite) actions.append(openBtn);
   actions.append(publishBtn);
   bar.append(label, actions);
@@ -66,11 +73,18 @@ export function showSite(msgEl, answer, saved = null, {
   const frame = document.createElement('iframe');
   frame.className = 'site-preview';
   frame.title = 'Preview of the site';
-  frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+  frame.setAttribute('sandbox', PREVIEW_SANDBOX);
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.setAttribute('csp', PREVIEW_CSP);
-  frame.srcdoc = siteDocument(site, { head: `<script>${STORAGE_SHIM}</script>` });
+  const page = siteDocument(site, { head: `<script>${STORAGE_SHIM}</script>` });
+  frame.srcdoc = page;
   frameBox.append(frame);
+  // The same page again, now with its scripts.
+  runBtn?.addEventListener('click', () => {
+    frame.setAttribute('sandbox', RUN_SANDBOX);
+    frame.srcdoc = page;
+    runBtn.remove();
+  });
 
   const form = el('form', 'site-publish');
   form.hidden = true;
