@@ -2528,6 +2528,9 @@ async function runInference() {
   let sources   = [];
   // The line under the answer says a device is not answering (waitText).
   let quiet     = false;
+  // The answer went on on another device: what memory it holds there,
+  // nothing says.
+  let moved     = false;
   // Whether web search turned itself on for this answer.
   let turnedOn  = false;
   // A map for a question about a place, asked for once web search is on.
@@ -2827,7 +2830,7 @@ async function runInference() {
           showDevices(waitWords);
         } else if (quiet) {
           quiet = false;
-          showDevices(devicesText(route));
+          showDevices(moved ? '' : devicesText(route));
         }
         // The waiting line says why it takes long; once it is over, the
         // wait counts again.
@@ -2869,10 +2872,14 @@ async function runInference() {
       }
       // The device running the answer stopped, and another one carries it
       // on from where it was. Nothing of the answer is lost or said twice.
+      // The memory in use under the answer was the devices' it left, so
+      // that line goes, and stays gone.
       if (chunk.recovered && typeof chunk.recovered === 'object' && route) {
         const name = String(chunk.recovered.toName || '').slice(0, 64);
         route = { ...route, continued: [...(route.continued || []), name].slice(-4) };
         setMessageRoute(msgEl, route);
+        moved = true;
+        showDevices('');
       }
       const thought = reasoningOf(chunk);
       const text    = typeof chunk.content === 'string' ? chunk.content : '';
