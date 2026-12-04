@@ -17,6 +17,7 @@ export const WORDS = Object.freeze({
   weak: 'Only a small model is available. This agent may not work well.',
   noModel: 'No model in your mesh can use tools. Add a bigger one in Settings.',
   noModelHere: 'This device has no model that can use tools.',
+  noModelYet: 'There is no model on your devices yet. Get one in Settings.',
   notBuiltin: 'Agents run on PeerSky\'s built-in engine. Choose it in Settings > AI / LLMs.',
   allow: 'Allow',
   deny: 'Don\'t allow',
@@ -331,12 +332,13 @@ export function canChange (tools) {
 /**
  * The note under an agent's name about the model it would run on, or '':
  * model is what PeerSky answered ({ ok, weak } or { ok: false, reason,
- * device }).
+ * device, none }, none when there is no model at all yet).
  */
 export function modelNote (model) {
   if (!model || typeof model !== 'object') return ''
   if (model.ok === true) return model.weak === true ? WORDS.weak : ''
   if (model.reason === 'not-builtin') return WORDS.notBuiltin
+  if (model.reason === 'no-model' && model.none === true) return WORDS.noModelYet
   if (model.reason === 'no-model') return model.device === true ? WORDS.noModelHere : WORDS.noModel
   if (model.reason === 'unknown-model') return 'That model is not on your devices now. Choose another one.'
   return ''
