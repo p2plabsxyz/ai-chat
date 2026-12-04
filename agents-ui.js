@@ -613,7 +613,7 @@ function onEvent(entry, event) {
     msg.setText(event.done.content || '');
     if (!event.done.content) msg.setError('No answer');
     else siteCard(msg, entry.agentId, entry.chatId);
-    if (event.done.finish === 'steps') msg.setNote(`It stopped after ${msg.steps.length} steps.`);
+    if (event.done.limit) msg.setNote(`It stopped after ${event.done.limit} steps.`);
     else if (deniedNote(msg.steps)) msg.setNote(deniedNote(msg.steps));
   }
 }
