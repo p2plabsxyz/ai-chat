@@ -14,6 +14,7 @@ import { callEnd } from './call-end.js'
 import { liveMarkdown, renderMarkdown } from './markdown.js'
 import { Mic, Player, RATE, SentenceFeed, speechLang } from './voice.js'
 import { WRITING } from './status.js'
+import { linkCitations } from './web.js'
 
 // Voice detection gets the microphone a quarter second at a time.
 const FEED_SAMPLES = Math.round(RATE * 0.25)
@@ -626,11 +627,12 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
         mine.text = ''
         showSaid('', true)
       },
-      end ({ answer, aborted } = {}) {
+      // sources: a web answer's, which its [n] open, as in the chat.
+      end ({ answer, aborted, sources } = {}) {
         if (speech !== mine) return
         setTap(null)
         if (aborted) { mine.settle(false); return }
-        if (mine.text || answer) showSaid(mine.text || answer)
+        if (mine.text || answer) showSaid(mine.text || answer, false, sources)
         if (!mine.text && answer) for (const sentence of mine.feed.push(answer)) line(mine, sentence)
         for (const sentence of mine.feed.flush()) line(mine, sentence)
         mine.ended = true
@@ -704,9 +706,12 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   }
 
   // The answer as it comes, drawn from its markdown as typed chat draws it,
-  // so its links open (markdown.js). The newest words stay in view.
-  function showSaid (text, live = false) {
-    parts.said.replaceChildren(renderMarkdown(live ? liveMarkdown(text) : text, document))
+  // so its links open (markdown.js), and once it is done its [n] open its
+  // sources (web.js). The newest words stay in view.
+  function showSaid (text, live = false, sources = null) {
+    const drawn = renderMarkdown(live ? liveMarkdown(text) : text, document)
+    if (Array.isArray(sources)) linkCitations(drawn, sources, document)
+    parts.said.replaceChildren(drawn)
     parts.said.scrollTop = parts.said.scrollHeight
   }
 

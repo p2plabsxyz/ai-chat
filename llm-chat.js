@@ -2410,19 +2410,19 @@ async function runInference() {
   // again, and a place it names counts for the web and the map.
   const answering = !fresh && answersAsk(turns);
   const askFirst = !answering && asksFirst(lastQuestion(null, chat), { lastAnswer: turns.lastAnswer, files: fresh });
-  // Said in voice mode: a short spoken answer, searched only when it
-  // clearly needs the web, as with the globe off. A search first kept the
-  // person waiting before the first word was said.
+  // Said in voice mode: a short spoken answer, searched as a typed question
+  // is, by the globe. Never searched with the globe on, "find a link to buy
+  // a notebook" got "I can't find it" in voice mode alone.
   const spoken = [...chat].reverse().find(m => m.dataset.role === 'user')?._voice === true;
   // With the globe on, the question goes as a web search: PeerSky's model
   // decides whether the web would help, and searches only then.
-  const search  = web && searchAvailable() && !fresh && !askFirst && !spoken && !folder;
+  const search  = web && searchAvailable() && !fresh && !askFirst && !folder;
   // With it off, a question that clearly needs the web (news, weather,
   // prices...) turns it on: PeerSky decides strictly (the AI mesh's
   // webSearch strict).
   const auto    = !search && searchAvailable() && !fresh && !askFirst && !folder;
   // With files, the globe on or off: searched only if the model says so.
-  const fileSearch = fresh && searchAvailable() && !askFirst && !spoken && !folder;
+  const fileSearch = fresh && searchAvailable() && !askFirst && !folder;
   me.msgEl = addMessage('assistant', '', false);
   const msgEl  = me.msgEl;
   const bubble = msgEl.querySelector('.msg-bubble');
@@ -2926,7 +2926,7 @@ async function runInference() {
     thinking.remove();
     draw();
     const answer = splitThink(assistantContent).answer;
-    tap?.end({ answer, aborted: controller.signal.aborted });
+    tap?.end({ answer, aborted: controller.signal.aborted, sources });
     // A spoken answer is kept once voice mode begins to say it: words said
     // before that join the question and start it over (addToQuestion).
     if (tap?.heard && answer.trim() && !controller.signal.aborted) {
