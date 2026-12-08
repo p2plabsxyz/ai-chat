@@ -649,6 +649,21 @@ export function unseenNote ({ now = [], earlier = [] } = {}) {
 }
 
 /**
+ * What the model is told of files it has only parts of, first in the
+ * question after unseenNote: the person attached them whole, so it never
+ * asks them to share or paste a part. Qwen3.5 4B, given a quarter of a
+ * ten-page paper, asked for "the middle sections (specifically Sections
+ * 2-4)". '' for none.
+ * @param {string[]} names
+ */
+export function cutNote (names) {
+  const list = [...new Set((Array.isArray(names) ? names : []).map(cleanName))]
+  if (!list.length) return ''
+  const them = list.length > 1 ? 'them' : 'it'
+  return `[You have only parts of ${nameList(list)}: [...] marks text left out. The person attached ${them} whole, so never ask them to share or paste ${them} or any part. If the question needs a part you do not have, say which part.]`
+}
+
+/**
  * A user message's content with its files: text alone, or with pictures a
  * list of parts, the text first.
  * @param {string} prompt

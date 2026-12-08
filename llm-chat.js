@@ -2,7 +2,7 @@ import { liveMarkdown, patchChildren, renderMarkdown, splitThink } from './markd
 import { createModelMenu } from './model-menu.js';
 import {
   MAX_HELD_PICTURE_BYTES, MAX_HELD_TEXT, MAX_LOCAL_BYTES, MAX_MESSAGE_TEXT, MAX_PARTS, MAX_REMOTE_BYTES, MIN_PICTURE_SIDE,
-  budgetFor, cleanAttached, cleanName, firstKept, messageContent, nameList, pictureRoom, pictureSide, pictureTokens, picturesAgain, planFiles, sizeText, textTokens, typeText, unseenNote, utf8Length
+  budgetFor, cleanAttached, cleanName, cutNote, firstKept, messageContent, nameList, pictureRoom, pictureSide, pictureTokens, picturesAgain, planFiles, sizeText, textTokens, typeText, unseenNote, utf8Length
 } from './attachments.js';
 import { FileProblem, keptCopy, keptPicture, problemLines, readFile, shrinkPicture, thumbOf } from './files.js';
 import { openFileView } from './file-view.js';
@@ -19,7 +19,8 @@ import { openAnswer } from './places.js';
 import { asksPrivacy, keepsOwn, keptOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
 import { aboutMeAnswer, answerModelIsSmall, appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, saidOfSelf, wantsMemory, withAppEntries } from './memory.js';
-import { memoryAbout } from './memory.js';
+import { asksPictures, memoryAbout } from './memory.js';
+import { askedAs, pictureAsk, pictureChange } from './picture-ask.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
 import { isAiOff } from './ai-off.js';
@@ -28,6 +29,8 @@ import { SITE_MAX_TOKENS, SITE_RULES, asksForSite } from './site.js';
 import { showSite } from './site-card.js';
 import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText, unreadAnswer } from './read.js';
 import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initFolder, offerFolder, openFolderStream, showFolder, usedFolder } from './folder-ui.js';
+import { saveAnswer, savesFile } from './folder.js';
+import { asksWhole, readInParts, tooLong, withNotes } from './whole.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, MIN_PAGES_TOKENS, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -46,6 +49,8 @@ const APP_ID  = 'ai-chat';
 const MEMORY_LOOKBACK = 200;
 // And how many of an app's own newest, for a question that names the app.
 const APP_LOOKBACK = 40;
+// And how many of the pictures AI Chat made, for a question about them.
+const PICTURE_LOOKBACK = 40;
 // An incognito chat's id starts with this: nothing keyed by it is saved.
 const INCOGNITO = 'incognito-';
 // AI Chat's own answers when it is asked for a picture or audio it cannot
@@ -1507,7 +1512,7 @@ async function send(given, { voice = false } = {}) {
   try {
     // A folder named in it: PeerSky asks the person first, in its own
     // dialog, while their click or key press still counts.
-    await offerFolder(fromBox ? promptBox.value : given, chat);
+    const offered = await offerFolder(fromBox ? promptBox.value : given, chat);
     if (currentSessionId !== chat) return;
     // Files still being read go with it once they are. A chat left
     // meanwhile keeps its message and files in its own box (leaveChat).
@@ -1538,6 +1543,8 @@ async function send(given, { voice = false } = {}) {
     msgEl._attached?.forEach((f, i) => { f.items = files[i].items; });
     keepSent(files, msgEl._attached || []);
     msgEl._voice = voice === true;
+    // A folder it named that could not be used, for a save ask's answer.
+    msgEl._folder = offered && !offered.ok ? offered : null;
     // Each part read knows its file (att), to say which files went.
     files.forEach((f, i) => f.items.forEach(item => { item.att = i; }));
     msgEl._files = files.flatMap(f => f.items);
@@ -1799,6 +1806,11 @@ async function buildMemoryContext(sessionId, contextTokens = 8192, question = ''
     for (const appId of appsAsked(question)) {
       try { merged = withAppEntries(merged, await window.llmMemory.list({ appId, limit: APP_LOOKBACK })); } catch {}
     }
+    // One about the pictures made gets the newest of them, however many
+    // chats came since (memory.js asksPictures).
+    if (asksPictures(question)) {
+      try { merged = withAppEntries(merged, await window.llmMemory.list({ appId: APP_ID, search: 'Picture: ', limit: PICTURE_LOOKBACK })); } catch {}
+    }
     if (shared.length) merged = withAppEntries(merged, shared);
     // At most a seventh of what the model reads at once: the question, its
     // files, a web search's pages and the answer need the rest.
@@ -1989,6 +2001,8 @@ async function requestFor(system, info, els, { fresh, search, again, wanted }) {
   // The question being answered: an earlier file's parts are picked for it
   // too, so a follow-up about another part of a long PDF finds it.
   const asked = fresh.length ? texts[els.indexOf(fresh[fresh.length - 1])] : '';
+  // A file read in parts goes as its notes, for a question about all of it.
+  const whole = asksWhole(asked);
 
   let usedTokens = textTokens(system) + 8;
   let usedBytes = utf8Length(system) + 64;
@@ -2007,7 +2021,7 @@ async function requestFor(system, info, els, { fresh, search, again, wanted }) {
   // What each message sends: its own files, an earlier one's those that go
   // again, and pictures only to a model that reads them.
   const sends = (m) => {
-    const items = fresh.includes(m) ? m._files || [] : (m._files || []).filter(i => i.kind !== 'image' || m._attached?.[i.att]?.kind !== 'image' || again.has(m._attached[i.att]));
+    const items = (fresh.includes(m) ? m._files || [] : (m._files || []).filter(i => i.kind !== 'image' || m._attached?.[i.att]?.kind !== 'image' || again.has(m._attached[i.att]))).map(i => (whole ? withNotes(i) : i));
     return vision ? items : items.filter(i => i.kind !== 'image');
   };
   const isPicture = (i) => i.kind === 'image';
@@ -2079,6 +2093,9 @@ async function requestFor(system, info, els, { fresh, search, again, wanted }) {
   const files = [...taken.values()].some(items => items.length > 0);
   const unsent = earlier.flatMap(m => m._attached.filter((a, n) => !(taken.get(m) || []).some(i => i.att === n)));
   note = unseenNote({ now: unseen, earlier: unsent });
+  // Files it has parts of: the person has them whole, and is never asked for more.
+  const cut = [...taken.values()].flat().filter(i => i.cut === true && i.kind !== 'image').map(i => i.name);
+  if (cut.length) note = [note, cutNote(cut)].filter(Boolean).join(' ');
   if (note && last) messages = build();
   // What did not go: the question's own files (whole or in part they go),
   // and the wanted earlier pictures.
@@ -2139,7 +2156,18 @@ async function showMedia(msgEl, media, bytes = null) {
     img.src = url;
     img.alt = media.prompt || 'Picture';
     if (media.width && media.height) { img.width = media.width; img.height = media.height; }
-    box.appendChild(img);
+    // A button that opens it bigger over the chat, as a picture sent with a
+    // question opens (file-view.js), with Save.
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'msg-picture-open';
+    open.title = 'Open bigger';
+    open.addEventListener('click', () => openFileView({
+      name: media.prompt || 'Picture', kind: 'image', items: [{ kind: 'image', dataUrl: url }],
+      meta: pictureCaption(media), save: { url, name: fileName(media, 'png') }
+    }, open));
+    open.appendChild(img);
+    box.appendChild(open);
   } else {
     const audio = document.createElement('audio');
     audio.className = 'msg-audio';
@@ -2359,6 +2387,29 @@ async function intentOf(text) {
   try { return await window._llmBridge.intent(text); } catch { return null; }
 }
 
+// intentOf, with the asks for a picture it leaves to the text model, read
+// with the chat (picture-ask.js): "generate a cat in the snow", and after a
+// picture "make it blue". Such an ask is a picture only when PeerSky can
+// make one, here or on another device, which it says of the same ask put
+// in words it reads (askedAs); else the model answers as it did. One it
+// reads as a picture of the newest picture here ("turn it into a painting")
+// is made of that one's words.
+async function askOf(question, chat) {
+  const ask = await intentOf(question);
+  if (ask?.make && ask.make !== 'image') return ask;
+  const answers = [...chat].reverse().filter(m => m.dataset.role === 'assistant');
+  const pictureOf = (m) => m?._media?.kind === 'image' ? m._media.prompt || '' : '';
+  if (ask?.make) {
+    const last = pictureOf(answers.find(pictureOf));
+    const prompt = last && pictureChange(question, last);
+    return prompt ? { ...ask, prompt } : ask;
+  }
+  const prompt = pictureAsk(question, { last: pictureOf(answers[0]) });
+  if (!prompt) return ask;
+  const asked = await intentOf(askedAs(prompt));
+  return asked?.make === 'image' && asked.can === true ? { ...asked, prompt } : ask;
+}
+
 // An ask for a picture or audio: made here when PeerSky can (a picture
 // model, a voice), else AI Chat's own answer saying what to get. Resolves
 // with the answer's text.
@@ -2395,6 +2446,11 @@ async function runInference() {
   // This chat's messages, before the answer joins them: what its request
   // is built from, whichever chat is shown by then.
   const chat   = [...messagesEl.querySelectorAll('.message')];
+  // A file to save and no folder for it: AI Chat says how (folder.js), and
+  // no search or model goes before it. Asked, a model said it could not
+  // reach the computer's files.
+  const asker  = [...chat].reverse().find(m => m.dataset.role === 'user');
+  const saving = !folder && !!window.aiFolder && savesFile(lastQuestion(null, chat));
   // A question with files is searched only when it asks for something on
   // the web about them, such as a paper's PDF: the model sees the files and
   // decides, and writes the search words from them (the AI mesh's
@@ -2591,7 +2647,7 @@ async function runInference() {
   const stop = () => stream?.close();
   controller.signal.addEventListener('abort', stop, { once: true });
   // A link's page is the question's subject, not a place to map.
-  if (search && !hasLinks(question)) askMap();
+  if (search && !saving && !hasLinks(question)) askMap();
   try {
     // Voice mode asked to open one of PeerSky's apps or pages: AI Chat
     // answers itself, with the steps and a link (places.js).
@@ -2601,9 +2657,14 @@ async function runInference() {
       made = true;
       started = true;
     }
+    if (saving && !made) {
+      assistantContent = saveAnswer({ builtin, why: asker?._folder?.why, path: asker?._folder?.path });
+      made = true;
+      started = true;
+    }
     // An ask for a picture or audio: a text model can't make either, so
     // AI Chat answers itself, with no model and no PeerSky docs.
-    const ask = made ? null : await untilStop(intentOf(question), controller.signal);
+    const ask = made ? null : await untilStop(askOf(question, chat), controller.signal);
     const kind = ask?.make === 'image' || ask?.make === 'audio' ? ask.make : null;
     if (kind && !controller.signal.aborted) {
       // Made here, or AI Chat's own answer: the model is not asked.
@@ -2715,6 +2776,24 @@ async function runInference() {
     // In a folder the model writes the site's files there itself.
     const site = !made && !spoken && !folder && asksForSite(question) ? '\n\n' + SITE_RULES : '';
     const systemWith = (memory) => SYSTEM_PROMPT + services + (spoken ? '\n\n' + VOICE_ANSWERS : '') + site + memory + facts + (askFirst ? '\n\n' + ASK_FIRST : answering ? '\n\n' + ANSWER_NOW : '');
+    // A long file asked about as a whole is read in parts first, the model
+    // writing notes on each, and the answer comes from them (whole.js): the
+    // question's files, or the chat's newest when it has none of its own.
+    if (!made && !linked && !folder && asksWhole(question)) {
+      const files = sent.length ? sent : [...chat].reverse().find(m => m.dataset.role === 'user' && m._files?.length)?._files || [];
+      const long = tooLong(files, budgetFor({ contextTokens: info?.contextTokens, usedTokens: textTokens(systemWith('') + question) + 16 }));
+      if (long.length) {
+        await readInParts(long, {
+          question,
+          contextTokens: info?.contextTokens,
+          open: (args) => openChatStream(builtin ? { ...args, model } : args),
+          onStep: (line) => { stepWords = line; showThinking(); hideSlow(); armSlow(SLOW_AFTER); },
+          signal: controller.signal
+        });
+        stepWords = '';
+        showThinking();
+      }
+    }
     // Without the memory, for a question whose files need its room.
     const request = made ? null : await buildRequest(systemWith(memCtx), info, msgEl, linked ? true : webAsk && fileSearch ? 'files' : webAsk, chat, { lean: memCtx ? systemWith('') : null, answerTokens: site ? SITE_MAX_TOKENS : 0 });
     // A model that reads no pictures gets none: it reads the rest.

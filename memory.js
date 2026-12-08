@@ -32,17 +32,17 @@ function bare (word) {
   return word.replace(/['’]s$/i, '').replace(/['’-]+$/, '')
 }
 // A question that points back at what was said before: "did I ask about
-// rivers?" too.
+// rivers?" too, and one about a picture made before (asksPictures).
 const POINTS_BACK = /\b(?:remember|recall|earlier|last time|previous(?:ly)?|you (?:said|told|wrote|suggested|gave)|i (?:said|told you|asked|wrote|mentioned)|we (?:talked|discussed|spoke)|what did (?:i|you|we)|did (?:i|we) (?:ask|say|write|mention|tell|talk|discuss))\b/i
 // Or that names another of the person's devices: "on my Studio", "from my
 // phone". A name must be capitalized, so "on my mind" is not one.
 const OTHER_DEVICE = /\b(?:on|from) my (?:phone|laptop|computer|desktop|tablet|mac|macbook|iphone|ipad|pc|other devices?)\b/i
 const OTHER_DEVICE_NAME = /\b[Oo]n [Mm]y \p{Lu}|\b[Ff]rom [Mm]y \p{Lu}/u
 
-/** Whether a question points back at what was said before, here or on another device. */
+/** Whether a question points back at what was said or made before, here or on another device. */
 export function pointsBack (question) {
   const text = String(question || '').slice(0, 4000)
-  return POINTS_BACK.test(text) || OTHER_DEVICE.test(text) || OTHER_DEVICE_NAME.test(text)
+  return POINTS_BACK.test(text) || OTHER_DEVICE.test(text) || OTHER_DEVICE_NAME.test(text) || asksPictures(text)
 }
 // A question about what was done last: the newest entries answer it. "What
 // was the last thing we worked on in P2PMD?" got nothing of P2PMD's, since
@@ -67,6 +67,25 @@ export const MEMORY_APPS = Object.freeze([
 /** Whether a question asks about the person's last work ("what did I write last?"). */
 export function asksRecent (question) {
   return RECENT.test(String(question || '').slice(0, 4000))
+}
+
+// A question about the pictures AI Chat made in earlier chats: "what
+// pictures did you make for me?", "show me the cat picture from before",
+// "do you remember the dragon image?". Memory keeps a picture as its words
+// ("Picture: a cat in the snow", llm-chat.js makePicture), which such a
+// question shares one word with at most: none was picked, and a model said
+// it makes no pictures. A picture word, and words that point back.
+const PICTURE_WORD = /(?<![\p{L}\p{N}])(?:pictures?|images?|photos?|pics?|drawings?|paintings?|artworks?|illustrations?)(?![\p{L}\p{N}])/iu
+const PICTURE_PAST = /(?<![\p{L}\p{N}])(?:(?:you|u)(?: have| had|'ve| just)? (?:made|generated|created|drew|drawn|painted|rendered)|(?:did|have) (?:you|u) (?:make|made|generate|generated|create|created|draw|drawn|paint|painted|render|rendered)|i (?:asked|wanted|requested|had you|got)|before|earlier|previous(?:ly)?|yesterday|ago|last time|the other day|last (?:week|night|month)|remember|recall|again)(?![\p{L}\p{N}])/iu
+// A picture AI Chat made, as memory keeps its answer.
+const MADE_PICTURE = /^Picture: ([\s\S]+)$/
+// At most this many pictures go with such a question.
+export const PICTURES_LISTED = 8
+
+/** Whether a question asks about pictures AI Chat made before ("what pictures did you make?"). */
+export function asksPictures (question) {
+  const text = String(question || '').slice(0, 4000).replace(/[‘’]/g, "'")
+  return PICTURE_WORD.test(text) && PICTURE_PAST.test(text)
 }
 
 /** The apps a question names, by their memory id: ['p2pmd'] for "what did we write in P2PMD?". */
@@ -271,7 +290,8 @@ function topicWords (text) {
  * or one word when the question points back ("what did I say about...").
  * A question that points back with no such words gets the newest exchange.
  * One that names an app (P2PMD, PeerPad, AI Chat) or asks about the last or
- * latest work gets the newest exchanges of that app, or of all, first.
+ * latest work gets the newest exchanges of that app, or of all, first. One
+ * about the pictures AI Chat made gets those pictures (picturesMade).
  * @param {Array<{ appId: string, sessionId?: string, role: string, content: string, ts?: string }>} entries Oldest first.
  * @param {string} question
  * @param {{ room?: number, sessionId?: string }} [limits] room: the most
@@ -289,6 +309,7 @@ export function memoryContext (entries, question, options = {}) {
  */
 export function memoryContextWith (entries, question, { room = RELEVANT_CHARS, sessionId = '' } = {}) {
   const none = { text: '', devices: [] }
+  if (asksPictures(question)) return picturesMade(entries, question, { room, sessionId })
   const picked = pickExchanges(entries, question, { sessionId })
   if (!picked) return none
   const { kept, all, apps, recent, latest } = picked
@@ -327,6 +348,53 @@ export function memoryContextWith (entries, question, { room = RELEVANT_CHARS, s
     }
   }
   return { text: "\n\nFrom the person's earlier chats in PeerSky, picked for this question. Use them only if the question needs them" + (devices.size ? '. ' + FROM_DEVICES : ':') + '\n' + lines.join('\n'), devices: [...devices] }
+}
+
+// Words of a question about pictures made that say nothing of what was in
+// them.
+const PICTURE_ASKING = new Set('picture image photo pics pic drawing painting artwork illustration generate generated created drew drawn painted rendered remember recall'.split(' '))
+
+/**
+ * The pictures AI Chat made in earlier chats, for a question about them
+ * (asksPictures): what each showed, when, with which model and on which
+ * device, oldest first. Those whose words share one with the question
+ * ("cat") when there are any, else the newest; at most PICTURES_LISTED.
+ * With none made, the model is told so, so it does not make one up.
+ */
+function picturesMade (entries, question, { room = RELEVANT_CHARS, sessionId = '' } = {}) {
+  const max = Math.min(RELEVANT_CHARS, Math.max(0, room))
+  const seen = new Set()
+  const made = []
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || e.role !== 'assistant' || typeof e.content !== 'string' || (sessionId && e.sessionId === sessionId)) continue
+    const words = MADE_PICTURE.exec(e.content.trim())?.[1]
+    const key = `${e.device || ''}\0${e.sessionId || ''}\0${e.ts || ''}\0${words}`
+    if (!words || seen.has(key)) continue
+    seen.add(key)
+    made.push({ e, words: oneLine(words, LINE_CHARS) })
+  }
+  const asked = topicsOf(String(question || '').slice(0, 4000))
+  for (const word of PICTURE_ASKING) asked.delete(word)
+  const about = made.filter((m) => [...topicWords(m.words).keys()].some((word) => asked.has(word)))
+  const listed = (about.length ? about : made).slice(-PICTURES_LISTED)
+  if (!listed.length) {
+    return { text: '\n\nIn the earlier chats PeerSky remembers, you made no pictures for the person. Their question is about pictures you made: tell them none were made in earlier chats.', devices: [] }
+  }
+  const lines = []
+  const devices = new Set()
+  let used = 0
+  for (const { e, words } of listed.reverse()) {
+    const model = typeof e.model === 'string' ? e.model.replace(/[\u0000-\u001f\u007f[\]()"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : ''
+    const line = '- ' + (String(e.ts || '').slice(0, 16).replace('T', ' ') || 'Earlier') + (e.device ? ' on ' + e.device : '') + ': ' + JSON.stringify(words) + (model ? ', made with ' + model : '')
+    if (used + line.length > max) break
+    lines.unshift(line)
+    if (e.device) devices.add(e.device)
+    used += line.length + 1
+  }
+  return {
+    text: '\n\nPictures you made for the person in earlier chats in PeerSky, with a picture model on their devices, oldest first' + (devices.size ? '. ' + FROM_DEVICES : ':') + '\n' + lines.join('\n') + '\nTheir question is about pictures you made. Answer from this list: say what each one showed and when. Each picture is in the chat it was made in, in the chat list, where they can open it again.',
+    devices: [...devices]
+  }
 }
 
 /**

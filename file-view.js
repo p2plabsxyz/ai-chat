@@ -1,9 +1,10 @@
 // The bigger view of a file attached in AI Chat, over the chat: a picture
 // fit to the window, or a file's name, kind and size with the text the
-// model reads of it. What it shows is a picture this page drew itself
-// (files.js) or text set as text: a file never opens as a page here and
-// nothing in it runs. Esc, a click outside it and Close shut it, and the
-// focus goes back to the preview that opened it.
+// model reads of it. A picture AI Chat made opens in it too, with Save, as
+// pictures do in PeerChat. What it shows is a picture this page drew itself
+// (files.js, media.js) or text set as text: a file never opens as a page
+// here and nothing in it runs. Esc, a click outside it and Close shut it,
+// and the focus goes back to what opened it.
 
 import { MAX_VIEW_TEXT, sizeText, typeText } from './attachments.js'
 
@@ -25,7 +26,7 @@ function build () {
     if (e.key === 'Escape') e.stopPropagation()
     if (e.key !== 'Tab') return
     // The focus stays in the view: Close, and what it shows to scroll.
-    const stops = [...view.querySelectorAll('button, [tabindex="0"]')]
+    const stops = [...view.querySelectorAll('button, a[href], [tabindex="0"]')]
     const at = stops.indexOf(document.activeElement)
     e.preventDefault()
     stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus()
@@ -40,8 +41,10 @@ function build () {
 
 /**
  * Opens the view of one file.
- * @param {{ name: string, kind: string, size?: number, thumb?: string, items?: Array<object> }} file
+ * @param {{ name: string, kind: string, size?: number, thumb?: string, items?: Array<object>, meta?: string, save?: { url: string, name: string } }} file
  *   items: what was read of it (files.js readFile), while this tab has them.
+ *   meta: the line under its name, in place of its kind and size. save: a
+ *   picture this page holds (a blob: address) and the name it saves as.
  * @param {HTMLElement} [from] The preview it was opened from.
  */
 export function openFileView (file, from = null) {
@@ -55,7 +58,7 @@ export function openFileView (file, from = null) {
 
   const bar = el('div', 'file-view-bar')
   const title = el('div', 'file-view-title')
-  title.append(el('span', 'file-view-name', file.name), el('span', 'file-view-meta', [typeText(file.name, file.kind), sizeText(file.size)].filter(Boolean).join(' · ')))
+  title.append(el('span', 'file-view-name', file.name), el('span', 'file-view-meta', typeof file.meta === 'string' ? file.meta : [typeText(file.name, file.kind), sizeText(file.size)].filter(Boolean).join(' · ')))
   const close = el('button', 'icon-btn file-view-close')
   close.type = 'button'
   close.setAttribute('aria-label', 'Close')
@@ -64,7 +67,19 @@ export function openFileView (file, from = null) {
   x.style.setProperty('--icon', 'url(./assets/svg/x.svg)')
   close.appendChild(x)
   close.addEventListener('click', () => view.close())
-  bar.append(title, close)
+  bar.append(title)
+  if (/^blob:/.test(file.save?.url || '')) {
+    const save = el('a', 'icon-btn file-view-save')
+    save.href = file.save.url
+    save.download = file.save.name || 'picture.png'
+    save.setAttribute('aria-label', 'Save')
+    save.title = 'Save'
+    const down = el('span', 'icon')
+    down.style.setProperty('--icon', 'url(./assets/svg/download.svg)')
+    save.appendChild(down)
+    bar.appendChild(save)
+  }
+  bar.appendChild(close)
   view.replaceChildren(bar)
 
   if (picture) {

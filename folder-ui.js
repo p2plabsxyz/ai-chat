@@ -6,7 +6,7 @@
 
 import { WORDS, deniedNote, mergeSteps, stepLine } from './agents.js';
 import { askCard } from './ask-card.js';
-import { folderIn, folderProblem } from './folder.js';
+import { folderProblem, namedFolder } from './folder.js';
 
 const api = window.aiFolder;
 const button = document.getElementById('folder-btn');
@@ -113,20 +113,23 @@ export function forgetFolder(chat) {
 }
 
 /**
- * A folder named in a message to this chat: PeerSky asks the person in its
- * own dialog before it is used. Said above the message box when it cannot.
+ * A folder named in a message to this chat, as a path or in words ("the
+ * sites folder on my desktop"): PeerSky asks the person in its own dialog
+ * before it is used. Said above the message box when it cannot. Gives
+ * { ok, why, path } for a folder named, null for none.
  */
 export async function offerFolder(text, chat) {
-  const path = folderIn(text);
-  if (!path || !api || !chat || !page.builtin()) return;
+  const path = namedFolder(text);
+  if (!path || !api || !chat || !page.builtin()) return null;
   const res = await Promise.resolve(api.allow(chat, path)).catch(() => null);
   if (res?.ok) {
     known.set(chat, res.folder);
     if (shownFor === chat) draw();
-  } else {
-    const words = folderProblem(res?.why, path);
-    if (words) page.say(words);
+    return { ok: true, why: '', path };
   }
+  const words = folderProblem(res?.why, path);
+  if (words) page.say(words);
+  return { ok: false, why: String(res?.why || ''), path };
 }
 
 /** Whether these messages hold an answer that worked in a folder. */
