@@ -4,26 +4,32 @@
     <meta charset="utf-8" />
     <link rel="icon" type="image/png" href="peersky://static/assets/ai-chat.ico" />
     <title>AI Chat</title>
+    <link rel="stylesheet" href="./model-menu.css" />
+    <link rel="stylesheet" href="./agents.css" />
+    <link rel="stylesheet" href="./site.css" />
     <style>
       @import url("browser://theme/vars.css");
 
       *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
+      /* PeerSky's theme colors, with the text color at a little strength
+         for lines, hovers and quiet fills: the same in light and dark, and
+         over a see-through theme. */
       :root {
-        --surface-mix: var(--browser-theme-background);
         --chat-bg:   var(--browser-theme-background);
-        --list-bg:   var(--peersky-nav-background, var(--base02, var(--browser-theme-background)));
+        --list-bg:   var(--peersky-nav-background, var(--browser-theme-background));
         --popup-bg:  var(--list-bg);
-        --header-bg: var(--peersky-background-url-input, var(--base01, var(--browser-theme-background)));
-        --input-bg:  var(--peersky-background-url-input, var(--base01, var(--browser-theme-background)));
-        --border:    var(--base04, color-mix(in srgb, var(--browser-theme-text-color) 22%, var(--surface-mix)));
+        --input-bg:  var(--peersky-background-url-input, var(--browser-theme-background));
         --text:      var(--browser-theme-text-color);
-        --muted:     var(--base05, color-mix(in srgb, var(--browser-theme-text-color) 58%, var(--surface-mix)));
+        --muted:     color-mix(in srgb, var(--text) 60%, transparent);
+        --border:    color-mix(in srgb, var(--text) 12%, transparent);
+        --soft:      color-mix(in srgb, var(--text) 5%, transparent);
+        --hover:     color-mix(in srgb, var(--text) 7%, transparent);
+        --selected:  color-mix(in srgb, var(--text) 10%, transparent);
         --accent:    var(--browser-theme-primary-highlight);
-        --msg-other: var(--base02, color-mix(in srgb, var(--browser-theme-text-color) 10%, var(--surface-mix)));
-        --msg-self:  color-mix(in srgb, var(--browser-theme-primary-highlight) 30%, var(--surface-mix));
-        --hover:     var(--base03, color-mix(in srgb, var(--browser-theme-text-color) 9%, var(--surface-mix)));
+        --msg-self:  color-mix(in srgb, var(--text) 8%, transparent);
         --danger:    var(--settings-danger-color-hover, #c62828);
+        --column:    800px;
         --font:      var(--browser-theme-font-family, system-ui, -apple-system, sans-serif);
       }
 
@@ -33,40 +39,47 @@
 
       /* ── Sidebar ── */
       #sidebar {
-        width: 280px; min-width: 260px; flex-shrink: 0;
+        width: 264px; min-width: 240px; flex-shrink: 0;
         background: var(--list-bg);
-        border-right: 1px solid var(--border);
         display: flex; flex-direction: column;
       }
       #sidebar-header {
         display: flex; align-items: center; justify-content: space-between;
-        padding: 0.75rem 1rem; border-bottom: 1px solid var(--border);
+        padding: 0.7rem 0.6rem 0.3rem 1rem;
       }
-      #sidebar-title { font-size: 0.9rem; font-weight: 600; }
-      #new-chat-btn {
-        all: unset; cursor: pointer;
-        display: flex; align-items: center; justify-content: center;
-        padding: 4px; border-radius: 50%;
+      #sidebar-title { font-size: 0.92rem; font-weight: 600; }
+      /* Icons drawn in the text colour, so they follow light and dark. */
+      .icon {
+        display: block; width: 16px; height: 16px; flex-shrink: 0; background-color: currentColor;
+        -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
       }
-      #new-chat-btn img { width: 18px; height: 18px; filter: invert(50%); transition: filter 0.15s; }
-      #new-chat-btn:hover img { filter: invert(90%); }
+      .icon-btn {
+        all: unset; box-sizing: border-box; cursor: pointer; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 32px; height: 32px; border-radius: 999px; color: var(--muted);
+        transition: background 0.12s, color 0.12s;
+      }
+      .icon-btn:hover { background: var(--hover); color: var(--text); }
+      .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      #new-chat-btn .icon { width: 24px; height: 24px; }
 
-      #history-list { flex: 1; overflow-y: auto; padding: 4px 0; }
+      #history-list { flex: 1; overflow-y: auto; padding: 2px 8px 8px; }
       #history-list::-webkit-scrollbar { width: 4px; }
       #history-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
 
       .history-item {
         display: flex; align-items: center; gap: 0.4rem;
-        padding: 0.6rem 0.75rem; cursor: pointer; position: relative;
-        transition: background 0.15s;
+        padding: 0.45rem 0.4rem 0.45rem 0.65rem; border-radius: 8px; cursor: pointer; position: relative;
+        transition: background 0.12s;
       }
       .history-item:hover { background: var(--hover); }
-      .history-item.active { background: var(--hover); border-left: 3px solid var(--accent); padding-left: calc(0.75rem - 3px); }
+      .history-item.active { background: var(--selected); }
       .history-item-info { flex: 1; min-width: 0; }
       .history-item-title {
-        font-size: 0.82rem; font-weight: 500; color: var(--text);
+        font-size: 0.84rem; color: var(--text);
         overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
       }
+      .history-item.active .history-item-title { font-weight: 500; }
       .history-item.pinned .history-item-title::before { content: '\1F4CC\00A0'; font-size: 10px; }
       .history-item.generating .history-item-title::after {
         content: ''; display: inline-block; width: 6px; height: 6px;
@@ -74,149 +87,458 @@
         vertical-align: middle; animation: gen-pulse 1s ease-in-out infinite;
       }
       @keyframes gen-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
-      .history-item-meta { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+      .history-item-meta { font-size: 0.72rem; color: var(--muted); margin-top: 1px; }
       .history-item-dots {
         all: unset; cursor: pointer;
         display: none; align-items: center; justify-content: center;
-        padding: 3px 4px; border-radius: 4px; flex-shrink: 0;
+        padding: 4px; border-radius: 6px; flex-shrink: 0;
       }
-      .history-item:hover .history-item-dots { display: flex; }
-      .history-item-dots:hover { background: var(--border); }
+      .history-item:hover .history-item-dots, .history-item:focus-within .history-item-dots { display: flex; }
+      .history-item-dots:hover { background: var(--hover); }
       .history-item-dots img { width: 14px; height: 14px; filter: invert(50%); pointer-events: none; }
       .history-empty { padding: 1rem 0.75rem; font-size: 0.8rem; color: var(--muted); text-align: center; line-height: 1.6; }
       .history-empty a { color: var(--accent); text-decoration: none; }
       .history-empty a:hover { text-decoration: underline; }
 
-      .chat-footer {
-        flex-shrink: 0; padding: 0.5rem 0.75rem 0.6rem;
-        border-top: 1px solid var(--border); font-size: 0.75rem;
-      }
+      .chat-footer { flex-shrink: 0; padding: 0.4rem 1rem 0.75rem; font-size: 0.75rem; }
       .chat-footer a { color: var(--muted); text-decoration: none; }
       .chat-footer a:hover { color: var(--accent); }
       #print-footer { display: none; }
 
+      /* AI turned off in PeerSky's Settings (PeerSky marks the page
+         data-peersky-ai="off"): only a short note, with the way to the
+         setting, and nothing of the chat. */
+      #ai-off { display: none; }
+      html[data-peersky-ai="off"] body > :not(#ai-off) { display: none !important; }
+      html[data-peersky-ai="off"] #ai-off {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 0.6rem; height: 100vh; padding: 2rem; text-align: center;
+      }
+      #ai-off img { width: 56px; height: 56px; }
+      #ai-off h1 { font-size: 1.15rem; font-weight: 600; }
+      #ai-off p { color: var(--muted); font-size: 0.92rem; }
+      #ai-off a { color: var(--accent); }
+
       /* ── Chat panel ── */
       #chat-panel { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--chat-bg); }
 
-      #messages { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 0.6rem; background: var(--chat-bg); }
+      #messages { flex: 1; overflow-y: auto; padding-block: 1.5rem 1rem; display: flex; flex-direction: column; gap: 0.75rem; background: var(--chat-bg); }
       #messages::-webkit-scrollbar { width: 5px; }
       #messages::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 
       #welcome {
         flex: 1; display: flex; flex-direction: column;
-        align-items: center; justify-content: center; gap: 10px;
-        padding: 2rem; text-align: center;
+        align-items: center; justify-content: center; gap: 16px;
+        padding: 2rem 1rem; text-align: center;
       }
-      #welcome h2 { font-size: 1.25rem; color: var(--text); }
-      #welcome p  { font-size: 0.85rem; color: var(--muted); max-width: 320px; line-height: 1.6; }
-      #welcome a  { color: var(--accent); text-decoration: none; }
-      #welcome a:hover { text-decoration: underline; }
+      #welcome h2 { font-size: 1.45rem; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
+      .start-grid {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+        width: 100%; max-width: 560px;
+      }
+      @media (max-width: 640px) { .start-grid { grid-template-columns: minmax(0, 1fr); } }
+      .start-card {
+        all: unset; box-sizing: border-box; cursor: pointer;
+        display: flex; flex-direction: column; gap: 3px; min-height: 76px;
+        padding: 12px 14px; border-radius: 14px; text-align: left;
+        background: var(--soft); transition: background 0.12s;
+      }
+      .start-card:hover { background: var(--hover); }
+      .start-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .start-card-title { font-size: 0.85rem; font-weight: 500; color: var(--text); }
+      .start-card-prompt {
+        font-size: 0.78rem; line-height: 1.4; color: var(--muted);
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      }
+      .start-trust { font-size: 0.78rem; color: var(--muted); max-width: 520px; line-height: 1.55; }
 
       /* ── Messages ── */
+      /* The person's message in a soft bubble on the right, an answer as
+         text on the page, its label above it. */
       .message {
-        display: flex; flex-direction: column; max-width: 72%; line-height: 1.4;
+        display: flex; flex-direction: column; max-width: 100%; line-height: 1.6;
         animation: msgSlide 0.2s ease-out;
-        position: relative; padding-bottom: 28px;
+        position: relative; padding-bottom: 30px;
       }
-      @keyframes msgSlide { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-      .message.msg-user      { margin-left: auto;  align-items: flex-end; }
-      .message.msg-assistant { margin-right: auto; align-items: flex-start; }
-      .msg-role { font-size: 0.7rem; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
+      @keyframes msgSlide { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+      .message.msg-user      { max-width: min(80%, 640px); margin-left: auto; align-items: flex-end; }
+      .message.msg-assistant { width: 100%; align-items: flex-start; }
+      .msg-role { font-size: 0.72rem; font-weight: 500; color: var(--muted); margin-bottom: 4px; }
+      /* "You" is for screen readers; "You · Queued" is for everyone. */
+      .message.msg-user:not(.queued) .msg-role {
+        position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+      }
 
       .msg-bubble {
-        padding: 0.55rem 0.85rem; border-radius: 16px;
         word-wrap: break-word; word-break: break-word;
-        font-size: 0.9rem; max-width: 100%; white-space: pre-wrap;
+        font-size: 0.94rem; max-width: 100%; white-space: pre-wrap;
       }
-      .message.msg-user      .msg-bubble { background: var(--msg-self);  border-top-right-radius: 4px; }
-      .message.msg-assistant .msg-bubble { background: var(--msg-other); border-top-left-radius: 4px; }
-      .msg-bubble img { max-width: 260px; max-height: 200px; border-radius: 8px; display: block; margin-top: 6px; }
+      .message.msg-user .msg-bubble { padding: 0.6rem 1rem; border-radius: 20px; background: var(--msg-self); }
+      .message.msg-assistant .msg-bubble.md { align-self: stretch; }
+      .msg-bubble img { max-width: 260px; max-height: 200px; border-radius: 10px; display: block; margin-top: 6px; }
+      .msg-files { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-bottom: 6px; max-width: 100%; }
+      .msg-files img { max-width: 180px; max-height: 140px; border-radius: 12px; display: block; outline: 1px solid var(--border); outline-offset: -1px; }
+      /* Many pictures: small squares, so the question stays in view. */
+      .msg-files.many img { width: 72px; height: 72px; object-fit: cover; }
+      .file-chip {
+        display: inline-flex; align-items: center; gap: 6px; max-width: 240px; min-width: 0;
+        padding: 5px 10px; border-radius: 10px; font-size: 0.78rem;
+        background: var(--soft); color: var(--text);
+      }
+      .file-chip .icon { width: 14px; height: 14px; color: var(--muted); }
+      .file-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* A file attached in AI Chat as a small preview that opens it bigger:
+         a picture as itself, another file as an icon with its name, kind
+         and size. */
+      .file-preview {
+        position: relative; display: inline-flex; align-items: center; max-width: 260px; min-width: 0;
+        border-radius: 12px; background: var(--soft); color: var(--text);
+      }
+      .file-preview-open {
+        all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+        min-width: 0; padding: 5px 10px 5px 5px; border-radius: inherit;
+      }
+      .file-preview-open:disabled { cursor: default; }
+      .file-preview-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .file-preview-type {
+        display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+        width: 30px; height: 30px; border-radius: 8px;
+        background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+      }
+      .file-preview-type .icon { width: 16px; height: 16px; }
+      .file-preview-words { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+      .file-preview-name { font-size: 0.78rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .file-preview-meta { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
+      .file-preview.picture { border: 0; background: none; }
+      .file-preview.picture .file-preview-open { padding: 0; }
+      .file-preview.picture img { display: block; border-radius: 12px; outline: 1px solid var(--border); outline-offset: -1px; }
+      .message.queued .msg-bubble { opacity: 0.6; }
       .msg-thinking { color: var(--muted); font-style: italic; }
+      /* No words yet for a while: why, quietly, under Thinking. */
+      .msg-slow { margin-top: 6px; font-size: 0.76rem; color: var(--muted); white-space: normal; }
 
+      /* Answers drawn from markdown (markdown.js). */
+      .msg-bubble.md { white-space: normal; line-height: 1.65; min-width: 0; }
+      .msg-bubble.md > :first-child { margin-top: 0; }
+      .msg-bubble.md > :last-child { margin-bottom: 0; }
+      .md p, .md ul, .md ol, .md blockquote, .md .md-code, .md .md-table, .md .md-math-block { margin: 0.7em 0; }
+      .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.15em 0 0.4em; line-height: 1.3; font-weight: 600; letter-spacing: -0.005em; }
+      .md h1 { font-size: 1.35em; }
+      .md h2 { font-size: 1.2em; }
+      .md h3 { font-size: 1.07em; }
+      .md h4, .md h5, .md h6 { font-size: 1em; }
+      .md ul, .md ol { padding-left: 1.5em; }
+      .md li + li { margin-top: 0.25em; }
+      .md li > ul, .md li > ol { margin: 0.25em 0; }
+      .md li::marker { color: var(--muted); }
+      .md .md-tight-text { display: block; }
+      .md li.md-task { list-style: none; margin-left: -1.35em; }
+      .md .md-check { display: inline-block; width: 1.35em; color: var(--muted); }
+      .md li.md-task > .md-check + .md-tight-text, .md li.md-task > .md-check + p { display: inline; }
+      .md .md-check.done { color: var(--accent); }
+      .md strong { font-weight: 650; }
+      .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+      .md blockquote { padding: 0.1em 0 0.1em 0.9em; border-left: 2px solid var(--border); color: var(--muted); }
+      .md hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
+      .md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .md .md-inline-code {
+        font-size: 0.85em; padding: 0.12em 0.36em; border-radius: 5px;
+        background: var(--hover);
+      }
+      /* Code on a quiet ground, its Copy seen while the code is pointed at
+         or holds the focus, and always where nothing hovers. */
+      .md .md-code { border-radius: 12px; overflow: hidden; background: var(--soft); }
+      .md .md-code-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 5px 6px 0 12px; font-size: 0.72rem; color: var(--muted);
+      }
+      .md .md-code-lang { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-transform: lowercase; }
+      .md .md-code-copy {
+        border: 0; background: transparent; color: var(--muted);
+        border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 0.72rem; cursor: pointer;
+        opacity: 0; transition: opacity 0.12s, background 0.12s;
+      }
+      .md .md-code:hover .md-code-copy, .md .md-code:focus-within .md-code-copy { opacity: 1; }
+      @media (hover: none) { .md .md-code-copy { opacity: 1; } }
+      .md .md-code-copy:hover { background: var(--hover); color: var(--text); }
+      .md .md-code-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .md .md-code pre { margin: 0; padding: 10px 12px; overflow-x: auto; line-height: 1.45; tab-size: 4; }
+      .md .md-code pre code { font-size: 0.82rem; white-space: pre; }
+      .md .md-tk-com { color: var(--muted); font-style: italic; }
+      .md .md-tk-str { color: color-mix(in srgb, #1f9d63 72%, var(--text)); }
+      .md .md-tk-num, .md .md-tk-attr { color: color-mix(in srgb, #d97706 72%, var(--text)); }
+      .md .md-tk-kw { color: color-mix(in srgb, #7c5cff 68%, var(--text)); font-weight: 600; }
+      .md .md-tk-tag { color: color-mix(in srgb, #2f80ed 72%, var(--text)); }
+      .md .md-table { max-width: 100%; overflow-x: auto; }
+      .md table { border-collapse: collapse; font-size: 0.9rem; line-height: 1.45; }
+      .md th, .md td { border: 0; border-bottom: 1px solid var(--border); padding: 7px 14px 7px 0; text-align: left; vertical-align: top; }
+      /* Cells break between words only: a wide table scrolls sideways. */
+      .md th, .md td { word-break: normal; overflow-wrap: normal; }
+      .md th { font-weight: 600; border-bottom-color: color-mix(in srgb, var(--text) 22%, transparent); }
+      .md tr:last-child td { border-bottom: 0; }
+      .md .md-math { font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'Times New Roman', serif; font-size: 1.05em; }
+      .md .md-math-block { display: block; text-align: center; overflow-x: auto; padding: 0.15em 0; }
+      .md .md-frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; font-size: 0.85em; margin: 0 0.1em; }
+      .md .md-frac-num { border-bottom: 1px solid currentColor; padding: 0 0.15em; }
+      .md .md-frac-plain .md-frac-num { border-bottom: 0; }
+      .md .md-frac-den { padding: 0 0.15em; }
+      .md .md-sqrt-body { border-top: 1px solid currentColor; padding: 0 0.1em; }
+      .md .md-sqrt-index { font-size: 0.6em; margin-right: -0.25em; }
+      .md .md-math-box { border: 1px solid currentColor; border-radius: 3px; padding: 0 0.35em; }
+      .md sup, .md sub { font-size: 0.72em; line-height: 0; }
+      .md .md-subsup { display: inline-flex; flex-direction: column; vertical-align: middle; font-size: 0.7em; line-height: 1.15; margin-left: 0.05em; }
+
+      /* A thinking model's reasoning, folded away above the answer. */
+      .msg-reasoning { max-width: 100%; margin-bottom: 4px; font-size: 0.8rem; color: var(--muted); }
+      .msg-reasoning summary { cursor: pointer; width: fit-content; user-select: none; }
+      .msg-reasoning.live summary { animation: gen-pulse 1.4s ease-in-out infinite; }
+      .msg-reasoning-text {
+        margin-top: 4px; padding: 2px 0 2px 10px; border-left: 2px solid var(--border);
+        white-space: pre-wrap; word-break: break-word; line-height: 1.45;
+        max-height: 16rem; overflow-y: auto;
+      }
+      .msg-reasoning + .msg-bubble:empty { display: none; }
+
+      /* An answer from the web: its sources in a row of small cards above it,
+         a note when the search could not help, and its [1], [2] as small
+         links to them. */
+      .web-note { margin-bottom: 4px; font-size: 0.75rem; color: var(--muted); }
+      .msg-sources { align-self: stretch; min-width: 0; max-width: 100%; margin: 2px 0 8px; }
+      .sources-head { margin: 0 0 6px; font-size: 0.72rem; font-weight: 500; color: var(--muted); }
+      .sources-row {
+        display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain;
+        scroll-snap-type: x proximity; padding-bottom: 4px;
+      }
+      .source-card {
+        flex: 0 0 172px; display: flex; flex-direction: column; gap: 5px; min-width: 0;
+        padding: 9px 11px; border-radius: 12px; scroll-snap-align: start;
+        background: var(--soft); color: var(--text); text-decoration: none; transition: background 0.12s;
+      }
+      .source-card:hover { background: var(--hover); }
+      .source-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .source-top { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 0.7rem; color: var(--muted); }
+      .source-badge {
+        flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 0.62rem; font-weight: 700; color: #fff; background: hsl(var(--hue, 210) 55% 42%);
+      }
+      .source-host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .source-n { flex-shrink: 0; font-weight: 600; }
+      .source-title {
+        font-size: 0.78rem; line-height: 1.3; overflow: hidden;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word;
+      }
+      .md a.cite {
+        display: inline-flex; align-items: center; justify-content: center;
+        min-width: 1.35em; height: 1.35em; padding: 0 0.3em; margin: 0 0.1em;
+        border-radius: 999px; font-size: 0.68em; font-weight: 600; line-height: 1;
+        vertical-align: 0.15em; text-decoration: none; word-break: normal;
+        color: var(--text); background: var(--selected);
+      }
+      .md a.cite:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+      /* A site's icon in place of its letter, from PeerSky as a data: URL. */
+      .source-badge.icon { background: transparent; border-radius: 3px; overflow: hidden; }
+      .source-badge img { width: 16px; height: 16px; display: block; object-fit: contain; }
+
+      /* A map for a question about a place: OpenStreetMap tiles with a pin,
+         clicked to open DuckDuckGo Maps. The tiles keep their place in a
+         layer as wide as the map, centered, so the pin stays in the middle
+         of a narrower box. */
+      .msg-map { position: relative; align-self: stretch; max-width: 400px; margin: 2px 0 8px; }
+      .map-view {
+        position: relative; display: block; height: var(--map-h, 200px); overflow: hidden;
+        border-radius: 12px; border: 1px solid var(--border); background: #e8eef2;
+      }
+      .map-view:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .map-layer { position: absolute; top: 0; bottom: 0; left: 50%; width: var(--map-w, 400px); margin-left: calc(var(--map-w, 400px) / -2); }
+      .map-tile { position: absolute; width: 256px; height: 256px; max-width: none; user-select: none; pointer-events: none; }
+      .map-pin {
+        position: absolute; width: 22px; height: 22px; margin: -22px 0 0 -11px;
+        background: #e5483d; border: 2px solid #fff; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+      }
+      .map-pin::after { content: ''; position: absolute; left: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: #fff; }
+      .map-name {
+        position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px);
+        padding: 2px 8px; border-radius: 6px; font-size: 0.74rem; font-weight: 600;
+        color: #1b1f23; background: rgba(255, 255, 255, 0.9);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .map-credit {
+        position: absolute; right: 1px; bottom: 1px; padding: 1px 6px; border-radius: 0 0 11px 6px;
+        font-size: 0.66rem; color: #1b1f23; background: rgba(255, 255, 255, 0.85); text-decoration: none;
+      }
+      .map-credit:hover { text-decoration: underline; }
+      /* No picture of the map (OpenStreetMap not reached, or its tiles no
+         longer kept): one quiet line with the link to the full map. */
+      .msg-map.map-none { font-size: 0.78rem; color: var(--muted); }
+      .map-open { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+      .msg-inline-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+      /* Answers scroll sideways where they must (code, tables, math, the
+         sources), with no bar showing. */
+      .msg-bubble, .msg-bubble *, .msg-reasoning-text, .sources-row { scrollbar-width: none; }
+      .msg-bubble::-webkit-scrollbar, .msg-bubble *::-webkit-scrollbar,
+      .msg-reasoning-text::-webkit-scrollbar, .sources-row::-webkit-scrollbar { display: none; }
+      .md a.cite:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+      /* Another device carried the answer on: "Continued on Laptop". */
+      .msg-note { margin-top: 3px; font-size: 0.7rem; color: var(--muted); }
+      .msg-split { margin-top: 3px; font-size: 0.7rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+      /* While an answer runs: its devices and the memory each holds. */
+      .msg-run { margin-top: 3px; font-size: 0.7rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+      .msg-settings-link {
+        margin-top: 8px; padding: 0.35rem 0.85rem; border-radius: 999px;
+        font-size: 0.8rem; color: #fff; background: var(--accent); text-decoration: none;
+      }
+      .msg-settings-link:hover { filter: brightness(1.1); }
+      .msg-settings-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+      /* Copy, Edit, Retry and Read aloud: seen while the message is pointed
+         at or holds the focus, and always under the last answer once it
+         is not thinking or waiting. */
       .msg-actions {
-        position: absolute; bottom: 2px;
-        display: flex; flex-direction: row; gap: 3px;
+        position: absolute; bottom: 0;
+        display: flex; flex-direction: row; gap: 2px;
         opacity: 0; pointer-events: none; transition: opacity 0.12s;
       }
-      .message:hover .msg-actions { opacity: 1; pointer-events: auto; }
+      .message:hover .msg-actions, .message:focus-within .msg-actions,
+      .message.msg-assistant:last-child:not(:has(.msg-thinking:not([hidden]))) .msg-actions { opacity: 1; pointer-events: auto; }
       .message.msg-user      .msg-actions { right: 0; }
-      .message.msg-assistant .msg-actions { left: 0; }
+      .message.msg-assistant .msg-actions { left: -6px; }
       .msg-action-btn {
-        all: unset; cursor: pointer;
+        all: unset; box-sizing: border-box; cursor: pointer;
         display: flex; align-items: center; justify-content: center;
-        width: 26px; height: 26px; border-radius: 6px;
-        border: 1px solid var(--border); background: var(--popup-bg);
-        transition: background 0.12s;
+        width: 28px; height: 28px; border-radius: 8px; color: var(--muted);
+        transition: background 0.12s, color 0.12s;
       }
-      .msg-action-btn:hover { background: var(--hover); }
-      .msg-action-btn img { width: 13px; height: 13px; filter: invert(50%); }
-      .msg-action-btn:hover img { filter: invert(75%); }
+      .msg-action-btn:hover { background: var(--hover); color: var(--text); }
+      .msg-action-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; color: var(--text); }
+      .msg-action-btn .icon { width: 15px; height: 15px; }
+      .msg-action-btn.done { color: var(--accent); }
 
-      .msg-edit-area { display: none; flex-direction: column; gap: 5px; margin-top: 5px; width: 100%; }
+      .message.msg-user:has(.msg-edit-area.open) { width: min(80%, 640px); }
+      .msg-edit-area { display: none; flex-direction: column; gap: 6px; margin-top: 6px; width: 100%; }
       .msg-edit-area.open { display: flex; }
       .msg-edit-textarea {
-        width: 100%; resize: none; padding: 7px 10px; border-radius: 8px;
-        border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
-        font-family: var(--font); font-size: 0.88rem; line-height: 1.4; min-height: 56px;
+        width: 100%; resize: none; padding: 10px 14px; border-radius: 16px;
+        border: 1px solid var(--border); background: var(--soft); color: var(--text);
+        font-family: var(--font); font-size: 0.94rem; line-height: 1.5; min-height: 6.5em;
       }
-      .msg-edit-textarea:focus { outline: none; border-color: var(--accent); }
-      .msg-edit-btns { display: flex; gap: 5px; justify-content: flex-end; }
+      .msg-edit-textarea:focus { outline: none; border-color: color-mix(in srgb, var(--text) 28%, transparent); }
+      .msg-edit-btns { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+      /* Expand by a message box, with its other controls: a tall box for
+         long words, and back. Shown in the edit box, and in the message
+         box once its words fill it (msg-actions.js growingBox). */
+      .box-expand[hidden] { display: none; }
+      .msg-edit-btns .box-expand { margin-right: auto; }
+      #composer-bar .box-expand, .ag-composer .box-expand { width: 32px; height: 32px; border-radius: 999px; }
+      .msg-edit-textarea.big, #promptBox.big, .ag-prompt.big { height: 60vh; max-height: none; }
+      /* A long message of the person's shows its first lines, fading out,
+         until Read more (msg-actions.js foldLong). */
+      .msg-bubble.msg-collapsed {
+        max-height: 15em; overflow: hidden;
+        -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+        mask-image: linear-gradient(to bottom, #000 72%, transparent);
+      }
+      .msg-read-more {
+        all: unset; cursor: pointer; margin-top: 4px; padding: 2px 4px; border-radius: 6px;
+        font-size: 0.78rem; font-weight: 600; color: var(--muted);
+      }
+      .msg-read-more:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+      .msg-read-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .msg-edit-send, .msg-edit-cancel {
-        font-size: 0.78rem; padding: 0.28rem 0.65rem; border-radius: 6px; cursor: pointer; border: none;
+        font-size: 0.8rem; padding: 0.35rem 0.9rem; border-radius: 999px; cursor: pointer; border: none;
       }
       .msg-edit-send   { background: var(--accent); color: #fff; }
       .msg-edit-send:hover { filter: brightness(1.1); }
-      .msg-edit-cancel { background: var(--border); color: var(--text); }
-      .msg-edit-cancel:hover { background: var(--hover); }
+      .msg-edit-cancel { background: var(--hover); color: var(--text); }
+      .msg-edit-cancel:hover { background: var(--selected); }
 
       /* ── Input form ── */
       #message-form {
-        display: flex; flex-direction: row; align-items: flex-end; gap: 0.5rem;
-        padding: 0.5rem 1rem; background: var(--header-bg); border-top: 1px solid var(--border); position: relative;
+        display: flex; flex-direction: column; gap: 6px;
+        padding-block: 0.5rem 1rem; background: var(--chat-bg); position: relative;
       }
-      #attach-btn {
-        all: unset; cursor: pointer; box-sizing: border-box;
-        display: none; align-items: center; justify-content: center;
-        width: 34px; height: 34px; flex-shrink: 0; align-self: center;
-        border-radius: 50%; border: 1px solid var(--border); transition: background 0.15s;
+      .composer-status {
+        font-size: 0.78rem; line-height: 1.45; color: var(--text);
+        padding: 7px 12px; border-radius: 12px; white-space: pre-line; background: var(--soft);
       }
-      #attach-btn.visible { display: flex; }
-      #attach-btn:hover { background: var(--hover); }
-      #attach-btn img { width: 18px; height: 18px; filter: invert(50%); }
-
-      #prompt-wrap { flex: 1; display: flex; flex-direction: column; gap: 4px; }
-      #attachment-preview { display: none; position: relative; width: fit-content; }
-      #attach-thumb { max-width: 90px; max-height: 65px; border-radius: 6px; border: 1px solid var(--border); }
-      #attach-remove {
-        position: absolute; top: -5px; right: -5px; all: unset; cursor: pointer;
-        display: flex; align-items: center; justify-content: center;
-        width: 15px; height: 15px; border-radius: 50%; background: var(--danger); color: #fff; font-size: 10px;
+      .composer-status[hidden] { display: none; }
+      /* Shown while the person reads further up and new words come below,
+         in AI Chat's own chats and agent chats. */
+      .jump-btn {
+        position: absolute; left: 50%; top: -44px; transform: translateX(-50%); z-index: 2;
+        width: 32px; height: 32px; padding: 0; border-radius: 50%; cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center;
+        color: var(--text); background: var(--input-bg); border: 1px solid var(--border);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
       }
+      .jump-btn[hidden] { display: none; }
+      .jump-btn:hover { background: var(--list-bg); }
+      .jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      #settings-link { text-decoration: none; }
+      /* One rounded field: the files and folder, the words, and a row of
+         quiet controls with Send at its end. AI Chat's own and an agent's. */
+      #composer, .ag-composer {
+        border-radius: 22px; border: 1px solid var(--border); background: var(--input-bg);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); transition: border-color 0.12s;
+      }
+      #composer:focus-within, .ag-composer:focus-within { border-color: color-mix(in srgb, var(--text) 24%, transparent); }
+      #composer { display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 8px 10px; }
+      #attach-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 4px 2px 2px; max-height: 148px; overflow-y: auto; }
+      #attach-list[hidden] { display: none; }
+      #attach-list .file-preview { padding-right: 4px; }
+      /* The folder this chat may work in (folder-ui.js). */
+      #folder-list { display: flex; padding: 4px 4px 2px 2px; }
+      #folder-list[hidden] { display: none; }
+      #folder-list .file-preview { padding-right: 4px; }
+      #attach-list .file-preview.picture { padding: 0; background: none; }
+      #attach-list .file-preview img { width: 52px; height: 52px; object-fit: cover; }
+      .file-chip-remove {
+        all: unset; cursor: pointer; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 18px; height: 18px; border-radius: 50%; color: var(--muted);
+      }
+      /* On a picture: a small round button on its corner. */
+      .file-preview.picture .file-chip-remove {
+        position: absolute; top: -6px; right: -6px;
+        background: var(--input-bg); border: 1px solid var(--border); color: var(--text);
+      }
+      .file-chip-remove:hover { background: var(--selected); color: var(--text); }
+      .file-chip-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+      .file-chip-remove .icon { width: 12px; height: 12px; }
 
       #promptBox {
-        flex: 1; resize: none; padding: 0.5rem 0.75rem; border-radius: 8px;
-        border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
-        font-family: var(--font); font-size: 0.9rem; min-height: 2.4rem; max-height: 8rem; overflow-y: auto; line-height: 1.4;
+        resize: none; padding: 6px 6px 4px; border: 0; background: transparent; color: var(--text);
+        font-family: var(--font); font-size: 0.94rem; min-height: 1.6rem; max-height: 10rem; overflow-y: auto; line-height: 1.5;
       }
-      #promptBox:focus-visible { outline: none; border-color: var(--accent); }
+      #promptBox:focus-visible { outline: none; }
       #promptBox::placeholder { color: var(--muted); }
+      #composer-bar { display: flex; align-items: center; gap: 2px; min-width: 0; }
+      #model-slot { display: flex; min-width: 0; margin-left: 4px; }
+      .composer-spacer { flex: 1; }
 
       #send-btn {
-        all: unset; cursor: pointer;
+        all: unset; cursor: pointer; box-sizing: border-box;
         display: flex; align-items: center; justify-content: center;
-        width: 34px; height: 34px; flex-shrink: 0; align-self: center;
+        width: 32px; height: 32px; flex-shrink: 0;
         border-radius: 50%; background: var(--accent); transition: filter 0.15s;
       }
       #send-btn:hover { filter: brightness(1.1); }
-      #send-btn.busy  { background: var(--border); }
+      #send-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      #send-btn.busy  { background: var(--selected); }
+      /* Files still being read: the question goes once they are. */
+      #send-btn.waiting { opacity: 0.6; cursor: progress; }
       #send-btn img   { width: 18px; height: 18px; filter: brightness(0) invert(1); }
       #send-btn.busy img { filter: invert(50%); }
 
       #drop-overlay {
         position: fixed; inset: 0; z-index: 100; display: none;
         align-items: center; justify-content: center;
-        background: color-mix(in srgb, var(--accent) 14%, var(--surface-mix));
-        border: 2px dashed var(--accent); border-radius: 8px;
+        background: color-mix(in srgb, var(--accent) 12%, var(--chat-bg));
+        border: 2px dashed var(--accent); border-radius: 12px;
         color: var(--accent); font-size: 1.1rem; font-weight: 500; pointer-events: none;
       }
       #drop-overlay.visible { display: flex; }
@@ -225,67 +547,236 @@
       .ctx-menu {
         display: none; position: fixed;
         background: var(--popup-bg); border: 1px solid var(--border);
-        border-radius: 8px; padding: 4px; z-index: 200; min-width: 120px;
-        box-shadow: 0 3px 14px rgba(0,0,0,0.25);
+        border-radius: 10px; padding: 4px; z-index: 200; min-width: 140px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
       }
       .ctx-menu.open { display: flex; flex-direction: column; }
       .ctx-menu button {
         all: unset; cursor: pointer; display: block; width: 100%; box-sizing: border-box;
-        padding: 0.38rem 0.75rem; border-radius: 4px; font-size: 0.82rem; color: var(--text); text-align: left;
+        padding: 0.42rem 0.75rem; border-radius: 6px; font-size: 0.82rem; color: var(--text); text-align: left;
       }
       .ctx-menu button:hover { background: var(--hover); }
       .ctx-menu button.danger { color: var(--danger); }
 
       /* ── Delete modal ── */
       .modal-overlay {
-        display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55);
+        display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
         z-index: 300; align-items: center; justify-content: center;
       }
       .modal-overlay.open { display: flex; }
       .modal-box {
         background: var(--popup-bg); border: 1px solid var(--border);
-        border-radius: 12px; padding: 1.5rem; max-width: 340px; width: 90%;
+        border-radius: 16px; padding: 1.4rem; max-width: 360px; width: 90%;
         display: flex; flex-direction: column; gap: 0.7rem;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
       }
-      .modal-box h4 { font-size: 1rem; }
+      .modal-box h4 { font-size: 1rem; font-weight: 600; }
       .modal-box p  { font-size: 0.85rem; color: var(--muted); line-height: 1.5; }
       .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.25rem; }
-      .modal-actions button { font-size: 0.82rem; padding: 0.38rem 0.8rem; border-radius: 6px; cursor: pointer; border: none; }
-      .btn-cancel { background: var(--border); color: var(--text); }
-      .btn-cancel:hover { background: var(--hover); }
+      .modal-actions button { font-size: 0.82rem; padding: 0.42rem 0.95rem; border-radius: 999px; cursor: pointer; border: none; }
+      .btn-cancel { background: var(--hover); color: var(--text); }
+      .btn-cancel:hover { background: var(--selected); }
       .btn-danger { background: var(--danger); color: #fff; }
       .btn-danger:hover { filter: brightness(1.1); }
 
       button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 
+      /* ── A file bigger, over the chat (file-view.js) ── */
+      .file-view {
+        margin: auto; padding: 0; border: 0; background: none; color: #fff; overflow: visible;
+        max-width: 94vw; max-height: 94vh;
+      }
+      .file-view[open] { display: flex; flex-direction: column; gap: 8px; }
+      .file-view::backdrop { background: rgba(0, 0, 0, 0.88); }
+      .file-view-bar { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .file-view-title { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; }
+      .file-view-name { font-size: 0.9rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .file-view-meta { font-size: 0.75rem; opacity: 0.75; }
+      .file-view-close, .file-view-save { color: #fff; }
+      .file-view-close:hover, .file-view-save:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
+      .file-view-close .icon, .file-view-save .icon { width: 18px; height: 18px; }
+      .file-view-picture { display: block; max-width: 94vw; max-height: calc(94vh - 56px); object-fit: contain; border-radius: 8px; margin: 0 auto; }
+      .file-view-text, .file-view-pages {
+        width: min(760px, 94vw); max-height: calc(94vh - 56px); overflow: auto;
+        background: var(--chat-bg); color: var(--text); border-radius: 10px;
+      }
+      .file-view-text {
+        padding: 14px 16px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+        font: 0.8rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .file-view-text:focus-visible, .file-view-pages:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .file-view-pages { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+      .file-view-pages img { display: block; width: 100%; height: auto; border-radius: 6px; }
+      .file-view-note { font-size: 0.78rem; opacity: 0.8; text-align: center; }
+
       /* ── Chat header ── */
       #chat-header {
-        display: flex; align-items: center; justify-content: flex-end;
-        padding: 0.4rem 1rem; background: var(--header-bg); border-bottom: 1px solid var(--border);
-        min-height: 38px;
+        display: flex; align-items: center; justify-content: flex-end; gap: 0.4rem;
+        padding: 0.5rem 0.75rem 0.25rem 1rem; min-height: 44px;
       }
+      /* An incognito chat says so, by the ghost button that started it. */
+      #incognito-note {
+        margin-right: auto; min-width: 0;
+        display: inline-flex; align-items: center; gap: 6px;
+        font-size: 0.78rem; color: var(--text);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      #incognito-note[hidden] { display: none; }
+      #incognito-btn[aria-pressed="true"],
+      #folder-btn[aria-pressed="true"],
+      #web-btn[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+      #web-btn[hidden], #incognito-btn[hidden], #folder-btn[hidden], .mic-btn[hidden], #voice-btn[hidden] { display: none; }
+      /* The microphone while it listens: a ring that follows how loud the
+         person is, then a pulse while their words are written down. */
+      .mic-btn { position: relative; }
+      .mic-btn .mic-level {
+        position: absolute; inset: 3px; border-radius: 50%; pointer-events: none; opacity: 0;
+        background: color-mix(in srgb, var(--accent) 30%, transparent);
+        transform: scale(calc(0.7 + var(--level, 0) * 0.6)); transition: transform 0.08s linear, opacity 0.2s;
+      }
+      .mic-btn[aria-pressed="true"] { color: var(--accent); }
+      .mic-btn[aria-pressed="true"] .mic-level { opacity: 1; }
+      .mic-btn.writing .icon { animation: gen-pulse 1.2s ease-in-out infinite; }
+
+      /* A wide window: the conversation keeps to a column a person can
+         read. Left to fill a 27 inch screen, an answer ran to lines of 190
+         characters with its question at the far edge. */
+      #messages, #message-form { padding-inline: max(1rem, calc((100% - var(--column)) / 2)); }
+
+      /* A narrow window, or a page zoomed in: the chats step aside so the
+         conversation has the width, and Chats by the header brings them
+         back over it. They kept their 280 pixels before, and the answer
+         was left a strip a few words wide. */
+      #chats-btn, #chats-shade { display: none; }
+      @media (max-width: 700px) {
+        #chats-btn { display: inline-flex; margin-right: auto; }
+        #sidebar { display: none; }
+        #app.chats-open #sidebar {
+          display: flex; position: fixed; z-index: 30; top: 0; bottom: 0; left: 0;
+          width: min(300px, 86vw); min-width: 0; box-shadow: 0 0 24px rgba(0, 0, 0, 0.2);
+        }
+        #app.chats-open #chats-shade { display: block; position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.3); }
+        .message.msg-user { max-width: 88%; }
+        #incognito-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      }
+
+      /* Voice mode: a calm view over the chat. */
+      #chat-panel { position: relative; }
+      .voice-mode {
+        position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center;
+        padding: 18px 24px 26px; gap: 14px; color: var(--text);
+        background: color-mix(in srgb, var(--chat-bg) 97%, var(--accent));
+      }
+      .vm-top { align-self: stretch; display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted); }
+      .vm-title { font-weight: 600; color: var(--text); }
+      .vm-stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; min-height: 0; }
+      .vm-orb {
+        --size: 168px; width: var(--size); height: var(--size); border-radius: 50%; display: grid; place-items: center;
+        background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 55%, #fff), var(--accent) 60%, color-mix(in srgb, var(--accent) 70%, #000));
+        box-shadow: 0 0 calc(18px + var(--level, 0) * 70px) color-mix(in srgb, var(--accent) 45%, transparent);
+        transform: scale(calc(1 + var(--level, 0) * 0.22)); transition: background 0.4s, opacity 0.4s;
+      }
+      .vm-orb-core { width: 40%; height: 40%; border-radius: 50%; background: color-mix(in srgb, #fff 35%, transparent); filter: blur(8px); }
+      .voice-mode[data-state="thinking"] .vm-orb { animation: vm-breathe 2.4s ease-in-out infinite; opacity: 0.8; }
+      .voice-mode[data-state="muted"] .vm-orb, .voice-mode[data-state="setup"] .vm-orb, .voice-mode[data-state="starting"] .vm-orb { opacity: 0.45; filter: grayscale(0.6); }
+      .voice-mode[data-state="downloading"] .vm-orb { animation: vm-breathe 2.4s ease-in-out infinite; opacity: 0.6; }
+      .voice-mode[data-state="speaking"] .vm-orb { background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 35%, #fff), color-mix(in srgb, var(--accent) 80%, #7c5cff) 60%, color-mix(in srgb, var(--accent) 60%, #000)); }
+      @keyframes vm-breathe { 0%, 100% { transform: scale(0.94); } 50% { transform: scale(1.02); } }
+      .vm-state { font-size: 0.95rem; color: var(--muted); min-height: 1.4em; }
+      .vm-words { position: relative; display: flex; justify-content: center; }
+      .vm-slow {
+        position: absolute; top: calc(100% + 6px); width: min(420px, 80vw);
+        font-size: 0.8rem; color: var(--muted); text-align: center; line-height: 1.45;
+      }
+      .vm-slow[hidden] { display: none; }
+      .vm-captions { width: 100%; max-width: 620px; min-height: 5.5em; text-align: center; display: flex; flex-direction: column; gap: 8px; }
+      .vm-heard { font-size: 0.86rem; color: var(--muted); }
+      .vm-heard:not(:empty)::before { content: 'You: '; font-weight: 600; }
+      /* The words so far, while the person talks. */
+      .vm-heard.live { color: var(--text); }
+      /* The answer, drawn from its markdown with its links; the newest words in view. */
+      .vm-said { font-size: 1rem; line-height: 1.5; max-height: 9em; overflow-y: auto; overscroll-behavior: contain; }
+      .vm-said > :first-child { margin-top: 0; }
+      .vm-said > :last-child { margin-bottom: 0; }
+      .vm-said ol, .vm-said ul { display: inline-block; text-align: left; }
+      .vm-setup { font-size: 0.9rem; line-height: 1.5; }
+      .vm-setup[hidden] { display: none; }
+      .vm-link { color: var(--accent); }
+      /* What voice mode needs, got right here: what it is and how big, one
+         button, then a bar with Cancel. */
+      .vm-setup { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+      .vm-packs { list-style: none; margin: 0; padding: 0; font-size: 0.8rem; color: var(--muted); }
+      .vm-get {
+        all: unset; cursor: pointer; padding: 8px 18px; border-radius: 999px; font-size: 0.9rem; font-weight: 600;
+        color: #fff; background: var(--accent);
+      }
+      .vm-get:hover { filter: brightness(1.1); }
+      .vm-get:focus-visible, .vm-cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .vm-progress { width: min(320px, 80%); height: 6px; accent-color: var(--accent); }
+      .vm-cancel {
+        all: unset; cursor: pointer; padding: 4px 14px; border-radius: 999px; font-size: 0.8rem;
+        color: var(--text); background: var(--hover);
+      }
+      .vm-cancel:hover { background: var(--selected); }
+      .vm-more { font-size: 0.74rem; color: var(--muted); }
+      .vm-problem { font-size: 0.8rem; color: #e5786d; }
+      .vm-controls { display: flex; gap: 12px; }
+      .vm-btn {
+        all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
+        padding: 9px 16px; border-radius: 999px; font-size: 0.85rem; background: var(--hover);
+      }
+      .vm-btn:hover { background: var(--selected); }
+      .vm-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .vm-btn[disabled] { opacity: 0.45; cursor: default; }
+      .vm-btn[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+      .vm-btn.vm-end { background: var(--danger); color: #fff; }
+      @media (prefers-reduced-motion: reduce) {
+        .vm-orb { transform: none !important; animation: none !important; transition: opacity 0.4s; }
+        .vm-orb { box-shadow: 0 0 calc(18px + var(--level, 0) * 30px) color-mix(in srgb, var(--accent) 35%, transparent); }
+        .mic-btn .mic-level { transform: none; transition: opacity 0.2s; }
+        .mic-btn.writing .icon { animation: none; }
+      }
+
+      /* Pictures and audio made here, under their answer. */
+      .msg-media { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+      .msg-media.gone { font-size: 0.78rem; color: var(--muted); }
+      .msg-picture { display: block; max-width: min(100%, 420px); height: auto; border-radius: 14px; outline: 1px solid var(--border); outline-offset: -1px; }
+      .msg-picture-open { all: unset; display: block; width: fit-content; max-width: 100%; border-radius: 14px; cursor: zoom-in; }
+      .msg-picture-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .msg-audio { display: block; width: 340px; max-width: 100%; }
+      .msg-media-bar { display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--muted); }
+      .msg-media-caption { margin-right: 4px; }
+      .msg-media-btn {
+        all: unset; cursor: pointer; padding: 4px 12px; border-radius: 999px; background: var(--hover); color: var(--text);
+      }
+      .msg-media-btn:hover { background: var(--selected); }
+      .msg-media-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .msg-progress { display: block; width: 220px; max-width: 100%; height: 4px; margin-top: 8px; border-radius: 2px; background: var(--border); overflow: hidden; }
+      .msg-progress span { display: block; width: 0; height: 100%; background: var(--accent); transition: width 0.3s; }
+      .msg-inline-btn { all: unset; cursor: pointer; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+      .msg-action-btn.active { color: var(--accent); }
       #pdf-btn {
-        all: unset; cursor: pointer;
-        display: flex; align-items: center; gap: 4px;
-        padding: 4px 10px; border-radius: 6px; font-size: 0.78rem;
-        color: var(--muted); border: 1px solid var(--border); transition: background 0.12s;
+        all: unset; cursor: pointer; flex-shrink: 0;
+        display: flex; align-items: center; gap: 6px;
+        padding: 6px 12px; border-radius: 999px; font-size: 0.78rem;
+        color: var(--muted); transition: background 0.12s, color 0.12s;
       }
       #pdf-btn:hover { background: var(--hover); color: var(--text); }
       #pdf-btn img { width: 14px; height: 14px; filter: invert(50%); }
 
       /* ── History search ── */
-      #history-search-wrap { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+      #history-search-wrap { padding: 2px 8px 6px; }
       #history-search {
-        width: 100%; padding: 5px 10px; border-radius: 6px; box-sizing: border-box;
-        border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
+        width: 100%; padding: 6px 10px; border-radius: 8px; box-sizing: border-box;
+        border: 1px solid transparent; background: var(--hover); color: var(--text);
         font-family: var(--font); font-size: 0.82rem;
       }
-      #history-search:focus { outline: none; border-color: var(--accent); }
+      #history-search:focus { outline: none; border-color: var(--border); background: var(--input-bg); }
       #history-search::placeholder { color: var(--muted); }
 
       /* ── Rename modal input ── */
       .rename-field {
-        width: 100%; padding: 7px 10px; border-radius: 8px; box-sizing: border-box;
+        width: 100%; padding: 8px 12px; border-radius: 10px; box-sizing: border-box;
         border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
         font-family: var(--font); font-size: 0.9rem;
       }
@@ -294,13 +785,17 @@
       /* ── Print (fallback if peersky IPC unavailable) ── */
       @media print {
         @page { margin: 1.5cm 1.5cm 2cm; size: A4; }
-        #sidebar, #message-form, .msg-actions, .msg-edit-area, #drop-overlay,
-        #chat-ctx-menu, .modal-overlay, #chat-header, .chat-footer { display: none !important; }
+        #sidebar, #message-form, .msg-actions, .msg-edit-area, .msg-read-more, #drop-overlay,
+        #chat-ctx-menu, .modal-overlay, #chat-header, .chat-footer,
+        .msg-reasoning, .msg-settings-link, .peersky-welcome { display: none !important; }
+        .sources-row { flex-wrap: wrap; overflow: visible; }
+        .source-card { border: 0; padding: 0; }
         html, body { overflow: visible; height: auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         #app { display: block; }
         #messages { display: block; overflow: visible; padding: 1rem; }
         .message { padding-bottom: 0; break-inside: avoid; max-width: 100%; animation: none !important; }
         .msg-bubble { break-inside: avoid; white-space: pre-wrap; }
+        .msg-bubble.msg-collapsed { max-height: none; -webkit-mask-image: none; mask-image: none; }
         * {
           -webkit-user-select: text !important; user-select: text !important;
           animation: none !important; transition: none !important;
@@ -316,12 +811,19 @@
     </style>
   </head>
   <body>
+    <main id="ai-off" aria-labelledby="ai-off-title">
+      <img src="peersky://static/assets/svg/ai-chat.svg" alt="" />
+      <h1 id="ai-off-title">AI is off</h1>
+      <p>Turn it on in <a href="peersky://settings/llm" target="_blank" rel="noopener">Settings &gt; AI / LLMs</a> to chat.</p>
+    </main>
     <div id="app">
       <aside id="sidebar">
         <div id="sidebar-header">
           <span id="sidebar-title">AI Chat</span>
-          <button id="new-chat-btn" title="New chat"><img src="./assets/svg/plus.svg" alt="New chat" /></button>
+          <button type="button" id="new-chat-btn" class="icon-btn" title="New chat" aria-label="New chat"><span class="icon" style="--icon: url(./assets/svg/plus.svg)"></span></button>
         </div>
+        <!-- Agents: helpers the person makes, each with its own chats (agents-ui.js). -->
+        <div id="agents-section"></div>
         <div id="history-search-wrap">
           <input id="history-search" type="search" placeholder="Search chats&#x2026;" autocomplete="off" />
         </div>
@@ -331,37 +833,68 @@
         </footer>
       </aside>
 
+      <div id="chats-shade"></div>
       <section id="chat-panel">
         <div id="chat-header">
+          <button type="button" id="chats-btn" class="icon-btn" aria-label="Chats" aria-expanded="false" aria-controls="sidebar" title="Chats">
+            <span class="icon" style="--icon: url(./assets/svg/list.svg); width: 20px; height: 20px"></span>
+          </button>
+          <span id="incognito-note" hidden><span class="icon" style="--icon: url(./assets/svg/ghost.svg)"></span>Incognito: this chat is not saved to memory</span>
+          <button type="button" id="incognito-btn" class="icon-btn" aria-pressed="false" aria-label="Incognito chat" title="Incognito: this chat is not saved to memory">
+            <span class="icon" style="--icon: url(./assets/svg/ghost.svg); width: 18px; height: 18px"></span>
+          </button>
           <button type="button" id="pdf-btn" title="Export to PDF">
             <img src="./assets/svg/filetype-pdf.svg" alt="" />Export PDF
           </button>
+          <a id="settings-link" class="icon-btn" href="peersky://settings/llm" target="_blank" rel="noopener" aria-label="AI settings" title="Open Settings &gt; AI / LLMs">
+            <span class="icon" style="--icon: url(./assets/svg/gear.svg); width: 17px; height: 17px"></span>
+          </a>
         </div>
         <div id="messages" aria-live="polite"></div>
         <form id="message-form" onsubmit="return false">
-          <input type="file" id="file-input" accept="image/*" style="display:none" />
-          <button type="button" id="attach-btn" title="Attach image">
-            <img src="./assets/svg/plus.svg" alt="Attach" />
+          <button type="button" id="jump-btn" class="jump-btn" aria-label="Jump to latest" title="Jump to latest" hidden>
+            <span class="icon" style="--icon: url(./assets/svg/arrow-down.svg); width: 16px; height: 16px"></span>
           </button>
-          <div id="prompt-wrap">
-            <div id="attachment-preview">
-              <img id="attach-thumb" alt="" />
-              <button type="button" id="attach-remove" title="Remove">&#x2715;</button>
+          <div id="composer-status" class="composer-status" role="status" aria-live="polite" hidden></div>
+          <div id="composer">
+            <div id="folder-list" aria-label="Folder for this chat" hidden></div>
+            <div id="attach-list" aria-label="Attached files" hidden></div>
+            <textarea id="promptBox" rows="1" placeholder="Search or chat&#x2026;" aria-label="Message"></textarea>
+            <div id="composer-bar">
+              <button type="button" id="attach-btn" class="icon-btn" aria-label="Attach files" title="Attach pictures, PDFs, text or Office files">
+                <span class="icon" style="--icon: url(./assets/svg/paperclip.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="folder-btn" class="icon-btn" aria-pressed="false" aria-label="Choose a folder" title="Choose a folder AI Chat may read and change, for this chat" hidden>
+                <span class="icon" style="--icon: url(./assets/svg/folder.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="web-btn" class="icon-btn" aria-pressed="true" aria-label="Search the web" title="Search the web: on" hidden>
+                <span class="icon" style="--icon: url(./assets/svg/globe.svg); width: 17px; height: 17px"></span>
+              </button>
+              <div id="model-slot"></div>
+              <span class="composer-spacer"></span>
+              <button type="button" id="mic-btn" class="icon-btn mic-btn" aria-pressed="false" aria-label="Speak your message" title="Speak your message" hidden>
+                <span class="mic-level" aria-hidden="true"></span>
+                <span class="icon" style="--icon: url(./assets/svg/mic.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="voice-btn" class="icon-btn" aria-label="Voice mode" title="Voice mode: talk with AI Chat" hidden>
+                <span class="icon" style="--icon: url(./assets/svg/soundwave.svg); width: 17px; height: 17px"></span>
+              </button>
+              <button type="button" id="send-btn" aria-label="Send" title="Send (Enter)">
+                <img id="send-icon" src="./assets/svg/arrow-up.svg" alt="" />
+              </button>
             </div>
-            <textarea id="promptBox" rows="1" placeholder="Message PeerSky AI&#x2026;"></textarea>
           </div>
-          <button type="button" id="send-btn" title="Send (Enter)">
-            <img id="send-icon" src="./assets/svg/arrow-up.svg" alt="Send" />
-          </button>
+          <input type="file" id="file-input" multiple hidden />
         </form>
       </section>
     </div>
 
-    <div id="drop-overlay">Drop image here</div>
+    <div id="drop-overlay">Drop files to attach</div>
 
     <div id="chat-ctx-menu" class="ctx-menu">
       <button id="ctx-pin">Pin</button>
       <button id="ctx-rename">Rename</button>
+      <button id="ctx-agent">Make an agent from this chat</button>
       <button id="ctx-delete" class="danger">Delete</button>
     </div>
 
@@ -371,15 +904,15 @@
         <input id="rename-input" class="rename-field" type="text" placeholder="Chat name…" autocomplete="off" />
         <div class="modal-actions">
           <button class="btn-cancel" id="rename-cancel">Cancel</button>
-          <button id="rename-save" style="background:var(--accent);color:#fff;font-size:0.82rem;padding:0.38rem 0.8rem;border-radius:6px;cursor:pointer;border:none;">Save</button>
+          <button id="rename-save" class="ag-primary">Save</button>
         </div>
       </div>
     </div>
 
     <div id="delete-modal" class="modal-overlay">
       <div class="modal-box">
-        <h4>Delete chat?</h4>
-        <p>This will permanently delete this chat from local memory. This cannot be undone.</p>
+        <h4>Delete this chat?</h4>
+        <p>It is deleted from this computer, with what memory kept of it.</p>
         <div class="modal-actions">
           <button class="btn-cancel" id="delete-cancel">Cancel</button>
           <button class="btn-danger" id="delete-confirm">Delete</button>
@@ -387,7 +920,10 @@
       </div>
     </div>
 
+    <script type="module" src="./ai-off.js"></script>
     <script type="module" src="./llm-chat.js"></script>
+    <script type="module" src="./agents-ui.js"></script>
+    <script type="module" src="./app-welcome.js"></script>
     <div id="print-footer">Created by PeerSky AI &middot; peersky://ai-chat</div>
   </body>
 </html>

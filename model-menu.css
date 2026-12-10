@@ -1,0 +1,112 @@
+/* The model menu (model-menu.js): a compact pill at the bottom left of a
+   message box, and the list it opens above it. Only the browser's theme
+   variables, so it follows any theme, light or dark. */
+
+.model-menu {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  font-family: var(--browser-theme-font-family, system-ui, sans-serif);
+}
+.model-menu[hidden] { display: none; }
+
+.model-menu__pill {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 260px;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  color: color-mix(in srgb, var(--browser-theme-text-color, #222) 75%, transparent);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.model-menu__pill[hidden] { display: none; }
+.model-menu__pill:hover,
+.model-menu__pill[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--browser-theme-text-color, #222) 8%, transparent);
+  color: var(--browser-theme-text-color, #222);
+}
+.model-menu__pill:focus-visible {
+  outline: 2px solid var(--browser-theme-primary-highlight, #3b82f6);
+  outline-offset: 2px;
+}
+.model-menu__pill.is-fixed { cursor: default; padding-right: 12px; }
+.model-menu__pill.is-fixed:hover { background: none; color: color-mix(in srgb, var(--browser-theme-text-color, #222) 75%, transparent); }
+.model-menu__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A page's own rules could paint the icons otherwise. */
+.model-menu svg, .model-menu svg * { color: inherit; fill: currentColor; }
+.model-menu__chevron { flex: none; width: 10px; height: 10px; opacity: 0.7; transition: transform 0.15s; }
+.model-menu__pill[aria-expanded="true"] .model-menu__chevron { transform: rotate(180deg); }
+
+.model-menu__list {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 150;
+  box-sizing: border-box;
+  min-width: 260px;
+  max-width: min(380px, calc(100vw - 32px));
+  max-height: min(340px, 60vh);
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--browser-theme-text-color, #222) 12%, transparent);
+  background: var(--browser-theme-background, #fff);
+  color: var(--browser-theme-text-color, #222);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+  outline: none;
+}
+.model-menu__list[hidden] { display: none; }
+
+.model-menu__option {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.model-menu__option.is-active { background: color-mix(in srgb, var(--browser-theme-text-color, #222) 9%, transparent); }
+.model-menu__list:focus-visible .model-menu__option.is-active {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--browser-theme-primary-highlight, #3b82f6) 70%, transparent);
+}
+.model-menu__check { display: grid; place-items: center; width: 16px; height: 16px; visibility: hidden; color: var(--browser-theme-primary-highlight, #3b82f6); }
+.model-menu__check svg { width: 14px; height: 14px; }
+.model-menu__option[aria-selected="true"] .model-menu__check { visibility: visible; }
+.model-menu__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.model-menu__name, .model-menu__where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-menu__name { font-size: 13px; }
+.model-menu__where { font-size: 11.5px; opacity: 0.62; }
+.model-menu__tag { display: inline-flex; align-items: center; opacity: 0.6; }
+.model-menu__tag svg { width: 14px; height: 14px; }
+.model-menu__sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.model-menu__more {
+  display: block;
+  margin: 4px 0 0;
+  padding: 8px 10px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--browser-theme-text-color, #222) 12%, transparent);
+  font-size: 12px;
+  color: var(--browser-theme-primary-highlight, #3b82f6);
+  text-decoration: none;
+}
+.model-menu__more:hover { text-decoration: underline; }
+.model-menu__more:focus-visible { outline: 2px solid var(--browser-theme-primary-highlight, #3b82f6); outline-offset: 1px; border-radius: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .model-menu__pill, .model-menu__chevron { transition: none; }
+}

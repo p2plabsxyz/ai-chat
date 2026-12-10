@@ -1,0 +1,12 @@
+PDF.js 6.5.438 from the npm package pdfjs-dist@6.5.438 (Mozilla, Apache-2.0,
+see LICENSE), unchanged.
+
+Tarball integrity: sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==
+
+Files taken: build/pdf.min.mjs, build/pdf.worker.min.mjs, LICENSE, cmaps/,
+standard_fonts/, iccs/, and from wasm/ the JBIG2, OpenJPEG and QCMS decoders
+with their licenses. Not taken: the scripting sandbox (QuickJS), the viewer,
+the renderer worker and the no-WebAssembly fallbacks.
+
+To update: npm pack pdfjs-dist@<version>, check its integrity against
+npm view pdfjs-dist@<version> dist.integrity, and copy the same files.

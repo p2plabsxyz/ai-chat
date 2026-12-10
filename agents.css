@@ -1,0 +1,266 @@
+/* Agents in AI Chat (agents-ui.js): the list in the sidebar, an agent's
+   chat, the editor and the card that asks before a change. It uses the
+   page's own colors (index.html), so it follows the theme, light or dark. */
+
+/* An agent's chat or the editor has the panel; AI Chat's own chat waits. */
+/* position: voice mode lies over it, as over AI Chat's own chat. */
+#agent-panel { display: none; flex: 1; flex-direction: column; min-width: 0; background: var(--chat-bg); position: relative; }
+#app.agent-mode #agent-panel { display: flex; }
+#agent-panel [hidden], .ag-modal [hidden] { display: none !important; }
+#app.agent-mode #chat-panel { display: none; }
+/* The chat left in AI Chat's own list is not the one on screen. */
+#app.agent-mode #history-list .history-item.active { background: none; }
+#app.agent-mode #history-list .history-item.active:hover { background: var(--hover); }
+
+/* ── Sidebar ── */
+#agents-section { flex-shrink: 0; display: flex; flex-direction: column; max-height: 48%; }
+#agents-section:empty { display: none; }
+.ag-side-head { display: flex; align-items: center; justify-content: space-between; padding: 0.6rem 0.6rem 0.15rem 1rem; }
+.ag-side-title { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.ag-side-chats-title { padding: 0.9rem 1rem 0.35rem; }
+.ag-side-list { overflow-y: auto; min-height: 0; padding: 0 8px 2px; }
+.ag-side-list::-webkit-scrollbar { width: 4px; }
+.ag-side-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+.ag-side-agent, .ag-side-chat { display: flex; align-items: center; gap: 0.2rem; padding-right: 0.3rem; border-radius: 8px; }
+.ag-side-agent:hover, .ag-side-chat:hover { background: var(--hover); }
+.ag-side-agent.current .ag-side-name { font-weight: 500; }
+.ag-side-row, .ag-side-chat-row {
+  all: unset; box-sizing: border-box; cursor: pointer; flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 0.55rem; padding: 0.4rem 0.25rem 0.4rem 0.6rem;
+  font-size: 0.84rem; color: var(--text);
+}
+.ag-side-row:focus-visible, .ag-side-chat-row:focus-visible, .ag-side-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+.ag-side-name, .ag-side-chat-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* A row's options button is always in the page, so the keyboard and a
+   screen reader reach it. It is seen when its row is pointed at or holds
+   the focus, while its menu is open, and always where nothing hovers. */
+.ag-side-agent .history-item-dots, .ag-side-chat .history-item-dots { display: flex; opacity: 0; }
+.ag-side-agent:hover .history-item-dots, .ag-side-chat:hover .history-item-dots,
+.ag-side-agent:focus-within .history-item-dots, .ag-side-chat:focus-within .history-item-dots,
+.ag-side-list .history-item-dots[aria-expanded="true"] { opacity: 1; }
+.ag-side-list .history-item-dots:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#ag-ctx-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: none), (pointer: coarse) {
+  .ag-side-agent .history-item-dots, .ag-side-chat .history-item-dots { opacity: 1; padding: 8px 9px; }
+  /* What is under a message, which AI Chat shows on hover. */
+  .ag-chat .msg-actions { opacity: 1; pointer-events: auto; }
+}
+.ag-side-chat-row { padding-left: 2.15rem; font-size: 0.8rem; gap: 0.4rem; }
+.ag-side-new .ag-side-chat-row { gap: 0.3rem; padding-left: calc(2.15rem - 14px - 0.3rem); }
+.ag-side-chat.active { background: var(--selected); }
+.ag-side-chat-time { flex-shrink: 0; font-size: 0.7rem; color: var(--muted); }
+/* Working: the dot AI Chat's own chats have, before the time so a long
+   title never cuts it off. On the agent's row while its chats are hidden,
+   so a chat at work never goes unseen. */
+.ag-side-chat.generating .ag-side-chat-time::before, .ag-side-agent.generating .ag-side-row::after {
+  content: ''; display: inline-block; flex-shrink: 0; width: 6px; height: 6px; margin-right: 6px; vertical-align: middle;
+  background: var(--accent); border-radius: 50%; animation: gen-pulse 1s ease-in-out infinite;
+}
+/* An ask waits in it: said where its time is. */
+.ag-side-chat.asking .ag-side-chat-time { color: var(--accent); font-weight: 600; }
+/* New chat, first under an agent, in the quiet color of AI Chat's own +. */
+.ag-side-new .ag-side-chat-row { color: var(--muted); }
+.ag-side-new .ag-side-chat-row:hover, .ag-side-new.active .ag-side-chat-row { color: var(--text); }
+.ag-side-empty { padding: 0.3rem 1rem 0.5rem; font-size: 0.78rem; line-height: 1.5; color: var(--muted); }
+.ag-side-link {
+  all: unset; box-sizing: border-box; cursor: pointer; align-self: flex-start;
+  margin: 0.35rem 1rem 0.2rem; font-size: 0.78rem; color: var(--muted);
+}
+.ag-side-link:hover { color: var(--accent); }
+
+.ag-pic {
+  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--size, 20px); height: var(--size, 20px); font-size: calc(var(--size, 20px) * 0.82); line-height: 1;
+}
+.ag-pic img { width: 100%; height: 100%; display: block; }
+
+/* ── The panel's header ── */
+.ag-head {
+  display: flex; align-items: center; gap: 0.6rem; min-height: 44px;
+  padding: 0.5rem 0.75rem 0.25rem 1rem;
+}
+.ag-head-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.5rem; font-size: 0.92rem; font-weight: 600; }
+.ag-head-name span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#agent-panel .ag-chats-btn { display: none; }
+@media (max-width: 700px) { #agent-panel .ag-chats-btn { display: inline-flex; } }
+.ag-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* ── An agent's chat ── */
+.ag-messages { flex: 1; overflow-y: auto; padding-block: 1.5rem 1rem; padding-inline: max(1rem, calc((100% - var(--column)) / 2)); }
+.ag-messages::-webkit-scrollbar { width: 5px; }
+.ag-messages::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.ag-chat { display: flex; flex-direction: column; gap: 0.75rem; min-height: 100%; }
+.ag-welcome {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  padding: 2rem 1rem; text-align: center;
+}
+.ag-welcome h2 { font-size: 1.45rem; font-weight: 600; letter-spacing: -0.01em; }
+.ag-welcome .start-card { min-height: 0; }
+.ag-welcome .start-card-prompt { font-size: 0.84rem; color: var(--text); }
+.ag-model-note { max-width: 520px; padding: 7px 12px; border-radius: 12px; font-size: 0.78rem; line-height: 1.45; background: var(--soft); }
+.ag-model-note[hidden] { display: none; }
+
+/* What it did, a line each, in the Thinking line's quiet voice. */
+.ag-steps { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--muted); }
+.ag-steps[hidden] { display: none; }
+.ag-step { display: flex; align-items: baseline; gap: 7px; word-break: break-word; }
+.ag-step::before { content: ''; flex-shrink: 0; width: 5px; height: 5px; border-radius: 50%; background: var(--selected); transform: translateY(-2px); }
+.ag-step.done::before { background: var(--accent); }
+.ag-step.running::before, .ag-step.asking::before { background: var(--accent); animation: gen-pulse 1s ease-in-out infinite; }
+.ag-step.failed::before, .ag-step.denied::before, .ag-step.refused::before { background: var(--muted); }
+.ag-step.asking { color: var(--text); }
+.ag-answer.stopped .ag-step.running::before, .ag-answer.stopped .ag-step.asking::before,
+.ag-steps.stopped .ag-step.running::before, .ag-steps.stopped .ag-step.asking::before { animation: none; background: var(--muted); }
+.ag-answer.stopped .ag-step.asking { color: var(--muted); }
+.ag-status { font-size: 0.82rem; margin: 2px 0 4px; }
+.ag-status[hidden] { display: none; }
+
+/* The ask: what would change, whole, and the two answers. */
+.ag-ask-box { align-self: stretch; }
+.ag-ask {
+  align-self: stretch; display: flex; flex-direction: column; gap: 8px; margin: 6px 0 8px; padding: 14px 16px;
+  border-radius: 16px; border: 1px solid var(--border); background: var(--soft);
+}
+.ag-ask.replaces { border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: color-mix(in srgb, var(--danger) 5%, transparent); }
+.ag-ask-title { font-size: 0.92rem; font-weight: 600; line-height: 1.4; word-break: break-word; }
+.ag-ask-flag { font-size: 0.78rem; font-weight: 600; color: var(--danger); }
+.ag-ask-detail { font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+.ag-ask-again { color: var(--text); }
+.ag-ask-address {
+  padding: 7px 10px; border-radius: 10px; background: var(--soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; word-break: break-all;
+}
+.ag-ask-text {
+  margin: 0; max-height: 14rem; overflow: auto; padding: 9px 12px; border-radius: 10px;
+  background: var(--soft); color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word; text-align: left;
+}
+.ag-ask-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A file's edit: the lines it takes out and puts in, each marked by its sign too. */
+.ag-ask-diff span { display: block; }
+.ag-ask-diff .del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.ag-ask-diff .add { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.ag-ask-diff .gap { color: var(--muted); }
+.ag-ask-buttons { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.ag-ask-buttons button, .ag-editor-actions button:not(.ag-add), .ag-picker button:not(.ag-add):not(.ag-drive-row), .ag-forget button:not(.ag-add) { font-size: 0.82rem; padding: 0.42rem 1rem; border-radius: 999px; cursor: pointer; border: none; }
+.ag-primary { background: var(--accent); color: #fff; font-size: 0.82rem; padding: 0.42rem 1rem; border-radius: 999px; cursor: pointer; border: none; }
+.ag-primary:hover { filter: brightness(1.1); }
+.ag-primary:disabled { opacity: 0.5; cursor: default; filter: none; }
+.ag-primary:focus-visible, .ag-ask-buttons button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ── The message box ── */
+.ag-form { position: relative; display: flex; flex-direction: column; gap: 6px; padding-block: 0.5rem 1rem; padding-inline: max(1rem, calc((100% - var(--column)) / 2)); }
+/* Its border and color are AI Chat's own box's (index.html). */
+.ag-composer { display: flex; align-items: flex-end; gap: 2px; padding: 8px 8px 8px 10px; }
+.ag-prompt {
+  flex: 1; min-width: 0; resize: none; padding: 6px 6px 5px; border: 0; background: transparent; color: var(--text);
+  font-family: var(--font); font-size: 0.94rem; line-height: 1.5; min-height: 1.6rem; max-height: 10rem; overflow-y: auto;
+}
+.ag-prompt:focus-visible { outline: none; }
+.ag-prompt::placeholder { color: var(--muted); }
+.ag-send {
+  all: unset; box-sizing: border-box; cursor: pointer; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  border-radius: 50%; background: var(--accent); transition: filter 0.15s;
+}
+.ag-send:hover { filter: brightness(1.1); }
+.ag-send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ag-send.busy { background: var(--selected); }
+.ag-send img { width: 18px; height: 18px; filter: brightness(0) invert(1); }
+.ag-send.busy img { filter: invert(50%); }
+
+/* ── The editor ── */
+.ag-editor { flex: 1; overflow-y: auto; padding-block: 1.25rem 2rem; padding-inline: max(1rem, calc((100% - 720px) / 2)); }
+.ag-editor-form { display: flex; flex-direction: column; gap: 1.1rem; }
+.ag-editor-note { font-size: 0.82rem; color: var(--muted); }
+.ag-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.ag-label { font-size: 0.82rem; font-weight: 600; color: var(--text); padding: 0; }
+legend.ag-label { margin-bottom: 6px; }
+.ag-hint { font-size: 0.76rem; line-height: 1.45; color: var(--muted); }
+.ag-indent { margin: -2px 0 2px 1.6rem; }
+.ag-editor textarea.rename-field { resize: vertical; line-height: 1.45; min-height: 2.6rem; }
+.ag-editor select.rename-field { max-width: 100%; }
+.ag-editor .rename-field:disabled { opacity: 0.5; }
+.ag-editor .rename-field:focus-visible, .ag-modal .rename-field:focus-visible, .ag-invite-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.ag-pics { display: flex; flex-wrap: wrap; gap: 4px; }
+.ag-pic-btn {
+  all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 10px; border: 1px solid transparent;
+}
+.ag-pic-btn:hover { background: var(--hover); }
+.ag-pic-btn.picked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ag-pic-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ag-pic-own { max-width: 14rem; }
+.ag-pic-own-row { display: flex; align-items: center; gap: 4px; }
+/* Every emoji, found by its words (emoji-picker.js). */
+.emoji-panel {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 2px;
+  max-width: 26rem; max-height: 216px; overflow-y: auto; padding: 6px; border-radius: 12px; background: var(--soft);
+}
+.emoji-panel[hidden] { display: none; }
+.emoji-cell {
+  all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  height: 34px; border-radius: 8px; font-size: 20px; line-height: 1;
+}
+.emoji-cell:hover { background: var(--hover); }
+.emoji-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.emoji-none { grid-column: 1 / -1; padding: 10px; font-size: 0.8rem; color: var(--muted); }
+.ag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ag-chips[hidden] { display: none; }
+.ag-chips .file-chip { padding-right: 4px; }
+.ag-adders { display: flex; flex-wrap: wrap; gap: 6px; }
+.ag-add {
+  all: unset; box-sizing: border-box; cursor: pointer; padding: 6px 12px; border-radius: 999px;
+  font-size: 0.78rem; color: var(--text); background: var(--hover);
+}
+.ag-add:hover { background: var(--selected); }
+.ag-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ag-add.ag-danger { color: var(--danger); }
+.ag-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px; border-radius: 12px; background: var(--soft); }
+.ag-picker[hidden] { display: none; }
+.ag-picker .rename-field { flex: 1 1 14rem; width: auto; }
+.ag-drive-list { flex: 1 1 100%; display: flex; flex-direction: column; max-height: 11rem; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
+.ag-drive-row { all: unset; box-sizing: border-box; cursor: pointer; padding: 5px 10px; font-size: 0.8rem; }
+.ag-drive-row:hover { background: var(--hover); }
+.ag-drive-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ag-drive-list .ag-hint { padding: 6px 10px; }
+fieldset.ag-field.drop { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: 8px; }
+.ag-check { display: flex; align-items: center; gap: 0.6rem; font-size: 0.86rem; cursor: pointer; width: fit-content; }
+.ag-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex-shrink: 0; }
+.ag-sub { display: flex; flex-direction: column; gap: 6px; margin: 0 0 4px 1.6rem; padding-left: 0.75rem; border-left: 1px solid var(--border); }
+.ag-sub[hidden] { display: none; }
+.ag-starters { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ag-starter { display: flex; align-items: center; gap: 6px; width: 100%; }
+.ag-forget { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.82rem; }
+.ag-problem { font-size: 0.78rem; color: var(--danger); }
+.ag-problem[hidden] { display: none; }
+.ag-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding-top: 0.25rem; }
+.ag-editor-more { margin-left: auto; display: flex; gap: 0.5rem; }
+.ag-editor-more .ag-add { padding: 0.42rem 1rem; font-size: 0.8rem; }
+.ag-own { border-top: 1px solid var(--border); margin-top: 0.25rem; padding-block: 0.75rem 0; }
+
+/* ── Dialogs ── */
+.ag-modal .modal-box { max-height: 86vh; overflow-y: auto; }
+.ag-modal .modal-box.ag-wide { max-width: 520px; }
+.ag-modal .modal-box p { word-break: break-word; }
+.ag-invite-text {
+  width: 100%; resize: vertical; padding: 8px 12px; border-radius: 10px; box-sizing: border-box;
+  border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.76rem; line-height: 1.4; word-break: break-all;
+}
+.ag-invite-shown { display: flex; flex-direction: column; gap: 8px; }
+.ag-invite-shown:empty { display: none; }
+.ag-invite-who { display: flex; align-items: center; gap: 0.6rem; font-size: 0.95rem; }
+.ag-invite-may ul { margin: 4px 0 0; padding-left: 1.2rem; font-size: 0.84rem; line-height: 1.6; }
+.ag-invite-ask { font-size: 0.82rem; font-weight: 600; color: var(--text) !important; }
+
+@media (max-width: 700px) {
+  .ag-editor-more { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-step.running::before, .ag-step.asking::before, .ag-side-chat.generating .ag-side-chat-time::before, .ag-side-agent.generating .ag-side-row::after { animation: none; }
+}
+@media print {
+  #agents-section, .ag-form, .ag-head, .ag-ask { display: none !important; }
+}
