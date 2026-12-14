@@ -35,6 +35,13 @@ export const LIVE_MIN = RATE * 0.5
 export const LIVE_MAX = RATE * 12
 // Voice detection hears talking a little after it starts.
 const LIVE_LEAD = RATE * 0.8
+// What was said in full is written down from half a second before voice
+// detection noticed it, never from the stretch before, to a quarter second
+// after, as the phone does (VoiceEngine.swift): it notices quiet words
+// late, and the first of them went ("is the capital of France." for a
+// question said quietly that began "What").
+const LEAD_IN = RATE * 0.5
+const TAIL = RATE * 0.25
 
 /** When the next pass over the words so far may start, after one that began at `at` and took `took` ms. */
 export function nextLiveAt (at, took = 0) {
@@ -266,6 +273,66 @@ export function voiceLine (key, heard = '') {
 export function heardWords (text) {
   const s = String(text ?? '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
   return /[\p{L}\p{N}]/u.test(s) && s.length >= 2 ? s : ''
+}
+
+// Whisper's slips, never what a person said: as someone started to talk,
+// voice mode showed "XXXXAAAAAAAAACAXAXAX" or "Draw a picture of a picture
+// of a picture of ..." for a moment. One letter five times running, or two
+// to four of them four times; the same words four times running (one
+// word, five times); in writing with no spaces, the same few characters
+// four times running; or more than anyone says in the time. A word said
+// twice or three times ("one plus one plus one plus one") is no slip. The
+// same rule as PeerSky on the phone (app/ai/voice/speech-text.mjs).
+const LETTER_RUN = /(\p{L})\1{4,}|(\p{L}{2,4})\2{3,}/u
+// Scripts written with no spaces between words.
+const NO_SPACE_LETTER = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}]'
+const NO_SPACES = new RegExp(NO_SPACE_LETTER, 'u')
+const CHARACTER_LOOP = new RegExp(`(${NO_SPACE_LETTER}[^\\s\\p{P}\\p{N}]{1,11}?)\\1{3,}`, 'u')
+// Letters a second, spaces left out: fast speech is about 15.
+const MOST_PER_SECOND = 25
+const LONGEST_LOOP = 12
+
+const plainWord = (word) => word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '')
+
+// The first place the same words come over and over: where, how many words, how many times.
+function wordLoop (words) {
+  const plain = words.map(plainWord)
+  for (let size = 1; size <= LONGEST_LOOP; size++) {
+    const need = size === 1 ? 5 : 4
+    for (let at = 0; at + size * need <= plain.length; at++) {
+      // Words, not numbers or signs: "1 + 1 + 1 + 1" is a question.
+      if (!plain.slice(at, at + size).some((word) => /\p{L}/u.test(word))) continue
+      let times = 1
+      while (at + (times + 1) * size <= plain.length && plain.slice(at + times * size, at + (times + 1) * size).join(' ') === plain.slice(at, at + size).join(' ')) times++
+      if (times >= need) return { at, size, times }
+    }
+  }
+  return null
+}
+
+/** Whether text Whisper wrote is one of its slips. seconds: how much audio it came from, if known. */
+export function speechSlip (text, seconds = 0) {
+  const s = String(text ?? '').trim()
+  if (!s) return false
+  if (LETTER_RUN.test(s) || CHARACTER_LOOP.test(s.replace(/\s+/g, ''))) return true
+  if (wordLoop(s.split(/\s+/))) return true
+  const length = Number(seconds) > 0 ? s.replace(/\s+/g, '').length : 0
+  return length > MOST_PER_SECOND * Number(seconds) + 20
+}
+
+/**
+ * What was said in full, without Whisper's slips: words said over and over
+ * once, and no letter runs (the word they are in goes; in writing with no
+ * spaces, the run is said once).
+ */
+export function withoutSlips (text) {
+  let words = String(text ?? '').split(/\s+/).filter(Boolean)
+    .map((word) => (LETTER_RUN.test(word) && NO_SPACES.test(word) ? word.replace(new RegExp(LETTER_RUN.source, 'gu'), (run, one, few) => one || few) : word))
+    .filter((word) => word && !LETTER_RUN.test(word))
+  for (let loop = wordLoop(words); loop; loop = wordLoop(words)) {
+    words = [...words.slice(0, loop.at + loop.size), ...words.slice(loop.at + loop.size * loop.times)]
+  }
+  return words.map((word) => word.replace(new RegExp(CHARACTER_LOOP.source, 'gu'), '$1')).join(' ')
 }
 
 function el (tag, cls, text) {
@@ -612,7 +679,8 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     Promise.resolve(voice().transcribe({ pcm: pcm.buffer, language: heardLang || 'auto' }))
       .then((result) => {
         const words = heardWords(result?.text)
-        if (live !== mine || !open || !words) return
+        // Whisper's slips never show: the words before stay.
+        if (live !== mine || !open || !words || speechSlip(words, pcm.length / RATE)) return
         // A new question: the last answer goes once its words show.
         if (!mine.shown && !mine.base) clearSaid()
         mine.shown = true
@@ -645,16 +713,18 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   }
 
   async function said (seg) {
+    // What is written down (LEAD_IN, TAIL).
+    const span = { start: Math.min(seg.start, Math.max(seg.start - LEAD_IN, heardTo, chunks[0]?.at ?? 0)), end: Math.max(seg.end, Math.min(seg.end + TAIL, keptEnd())) }
     heardTo = Math.max(heardTo, seg.end)
     // The words so far keep showing until the whole stretch is written down.
     const shown = live
     live = null
-    const pcm = stretch(seg)
-    if (pcm.length < RATE * 0.2) {
+    if (seg.end - seg.start < RATE * 0.2) {
       live = shown
       endLive(true)
       return
     }
+    const pcm = stretch(span)
     if (state !== 'speaking') setState('thinking')
     let result
     saying++
@@ -669,7 +739,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       return
     }
     saying--
-    const words = heardWords(result?.text)
+    const words = heardWords(withoutSlips(result?.text))
     if (!open) return
     if (!live) parts.heard.classList.remove('live')
     if (!words) {
@@ -695,12 +765,12 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     }
     // Said before any of the answer was: the words join the question.
     if (speech && !speech.spoken && typeof add === 'function') {
-      await join(words, seg)
+      await join(words, span)
       return
     }
     parts.heard.textContent = words
     clearSaid()
-    await ask(words, seg.start)
+    await ask(words, span.start)
   }
 
   // A spoken question and its answer as it comes: the answer's sentences in
@@ -816,7 +886,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     if (was.from >= 0 && chunks[0]?.at <= was.from && seg.end - was.from <= RATE * 30) {
       saying++
       try {
-        const whole = heardWords((await voice().transcribe({ pcm: stretch({ start: was.from, end: seg.end }).buffer, language: heardLang || 'auto' }))?.text)
+        const whole = heardWords(withoutSlips((await voice().transcribe({ pcm: stretch({ start: was.from, end: seg.end }).buffer, language: heardLang || 'auto' }))?.text))
         if (whole) question = whole
       } catch {}
       saying--
