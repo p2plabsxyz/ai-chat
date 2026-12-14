@@ -2278,8 +2278,9 @@ async function meshPicture(prompt, signal, show) {
 
 // A picture for an ask, on this computer or another of the person's
 // devices, shown under the answer and kept with the chat on this computer.
-// Resolves with the answer's text, or '' when stopped.
-async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = 'here') {
+// Resolves with the answer's text, or '' when stopped. Asked in voice mode
+// (tap), voice mode says it is being made and shows how far it is.
+async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = 'here', tap = null) {
   const bridge = window._llmBridge;
   const job = 'pic-' + mediaId();
   const bar = document.createElement('div');
@@ -2288,8 +2289,11 @@ async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = '
   bar.appendChild(fill);
   thinking.textContent = 'Generating…';
   thinking.after(bar);
+  tap?.making?.();
+  tap?.step?.(thinking.textContent);
   const show = (e, device = '') => {
     thinking.textContent = e.waiting ? waitText(e.waiting) : pictureStep(e) + (device ? ' on ' + device : '');
+    tap?.step?.(thinking.textContent);
     const share = pictureShare(e);
     if (share !== null) fill.style.width = Math.round(share * 100) + '%';
   };
@@ -2316,6 +2320,13 @@ async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = '
     signal.removeEventListener('abort', onAbort);
     bar.remove();
   }
+}
+
+// The picture this answer made, as voice mode shows it small: null for any other answer.
+function madePicture(msgEl) {
+  const media = msgEl._media;
+  if (media?.kind !== 'image' || typeof msgEl._mediaUrl !== 'string' || !msgEl._mediaUrl) return null;
+  return { src: msgEl._mediaUrl, width: media.width, height: media.height, alt: media.prompt || 'Picture' };
 }
 
 // An audio file of words read aloud with the voice from Settings.
@@ -2413,10 +2424,10 @@ async function askOf(question, chat) {
 // An ask for a picture or audio: made here when PeerSky can (a picture
 // model, a voice), else AI Chat's own answer saying what to get. Resolves
 // with the answer's text.
-async function makeIt(ask, { msgEl, thinking, signal, sessionId, question }) {
+async function makeIt(ask, { msgEl, thinking, signal, sessionId, question, tap = null }) {
   if (ask.make === 'image') {
     if (ask.can !== true) return cannotText(ask.why) || NO_GENERATOR;
-    return makePicture(msgEl, thinking, ask.prompt || question, signal, sessionId, ask.where === 'mesh' ? 'mesh' : 'here');
+    return makePicture(msgEl, thinking, ask.prompt || question, signal, sessionId, ask.where === 'mesh' ? 'mesh' : 'here', tap);
   }
   if (ask.audio === 'music') return NO_MUSIC;
   if (ask.can !== true) return cannotText(ask.why) || NO_VOICE;
@@ -2668,7 +2679,7 @@ async function runInference() {
     const kind = ask?.make === 'image' || ask?.make === 'audio' ? ask.make : null;
     if (kind && !controller.signal.aborted) {
       // Made here, or AI Chat's own answer: the model is not asked.
-      assistantContent = await makeIt(ask, { msgEl, thinking, signal: controller.signal, sessionId, question });
+      assistantContent = await makeIt(ask, { msgEl, thinking, signal: controller.signal, sessionId, question, tap });
       made = true;
       started = true;
     }
@@ -3005,7 +3016,7 @@ async function runInference() {
     thinking.remove();
     draw();
     const answer = splitThink(assistantContent).answer;
-    tap?.end({ answer, aborted: controller.signal.aborted, sources });
+    tap?.end({ answer, aborted: controller.signal.aborted, sources, picture: madePicture(msgEl) });
     // A spoken answer is kept once voice mode begins to say it: words said
     // before that join the question and start it over (addToQuestion).
     if (tap?.heard && answer.trim() && !controller.signal.aborted) {
