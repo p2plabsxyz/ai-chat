@@ -18,6 +18,7 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { asksPrivacy, keepsOwn, keptOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
+import { chatTitle, showChatTitle } from './tab-title.js';
 import { aboutMeAnswer, answerModelIsSmall, appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, saidOfSelf, wantsMemory, withAppEntries } from './memory.js';
 import { asksPictures, memoryAbout } from './memory.js';
 import { askedAs, pictureAsk, pictureChange } from './picture-ask.js';
@@ -266,10 +267,11 @@ function bubbleText(bubble) {
 }
 
 // The person's words in their bubble: plain text, its first lines and Read
-// more when it is long.
+// more when it is long. An edited first question names the tab anew.
 function setQuestion(bubble, text) {
   setBubble(bubble, text);
   foldLong(bubble, text);
+  updateTitle();
 }
 
 // Errors, Cancelled and No answer are PeerSky's own words, shown as they are.
@@ -873,6 +875,7 @@ document.getElementById('rename-save').addEventListener('click', () => {
     saveTitle(ctxTargetSession, newTitle);
     const item = historyList.querySelector(`.history-item[data-session-id="${ctxTargetSession}"]`);
     if (item) item.querySelector('.history-item-title').textContent = newTitle;
+    updateTitle();
   }
   document.getElementById('rename-modal').classList.remove('open');
   ctxTargetSession = null;
@@ -1036,6 +1039,19 @@ function updateGhost() {
 }
 new MutationObserver(updateGhost).observe(messagesEl, { childList: true });
 updateGhost();
+
+// The tab is named after the chat on screen (tab-title.js): as one opens,
+// gets its first question or a new name, or a new chat starts.
+function updateTitle() {
+  const first = messagesEl.querySelector('.message[data-role="user"]');
+  showChatTitle(chatTitle({
+    name: getTitles()[currentSessionId],
+    question: first ? bubbleText(first.querySelector('.msg-bubble')) : '',
+    file: first?._attached?.[0]?.name,
+    incognito: isIncognito(currentSessionId)
+  }));
+}
+new MutationObserver(updateTitle).observe(messagesEl, { childList: true });
 incognitoBtn.addEventListener('click', () => {
   startNewSession({ incognito: !incognito });
   loadSidebar();

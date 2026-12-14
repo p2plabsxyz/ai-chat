@@ -22,6 +22,7 @@ import { copyButton, copyText, editAction, errorText, foldLong, growingBox, read
 import { createDictation, joinWords } from './dictation.js';
 import { createVoiceMode } from './voice-mode.js';
 import { isAiOff } from './ai-off.js';
+import { CHAT_TITLE, chatTitle, showAgentTitle } from './tab-title.js';
 import { showSite } from './site-card.js';
 import { emojiPicker, hasEmoji } from './emoji-picker.js';
 import {
@@ -790,8 +791,19 @@ function dots(label, items) {
   return b;
 }
 
+// The tab is named after the agent's chat on screen, as its list names it
+// (tab-title.js), and an agent's new chat or its editor is "AI Chat". Back
+// in AI Chat's own chat, that chat's name shows again.
+function showTitle() {
+  if (!inAgentMode()) return showAgentTitle(null);
+  if (editor || !open) return showAgentTitle(CHAT_TITLE);
+  const chat = agentOf(open.agentId)?.chats.find((c) => c.id === open.chatId);
+  showAgentTitle(chatTitle({ name: chat?.title || live.get(open.chatId)?.title }));
+}
+
 function drawSidebar() {
   if (!section) return;
+  showTitle();
   section.replaceChildren();
   if (closed === 'ai_off') return;
   const top = el('div', 'ag-side-head');
