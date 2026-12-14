@@ -88,6 +88,64 @@ export function asksPictures (question) {
   return PICTURE_WORD.test(text) && PICTURE_PAST.test(text)
 }
 
+// An ask to see one of them again: "show me the lighthouse picture again",
+// "can I see the cat image from before?". It shows again from what this
+// computer kept of it (llm-chat.js showPictureAgain), where a model could
+// only say it was in another chat. "Show me the pictures you made" asks for
+// a list, which the model gives.
+const SHOW_AGAIN = /^(?:(?:hey|hi|ok|okay|so|now|and|please|pls|plz|can|could|would|will|may|you|u|i|we|me|us|let|let's|lets|just|want|wanna|to|like|i'd)\s+)*(?:show|see|display|open|view|bring back|bring up|pull up|give)(?![\p{L}\p{N}])/iu
+const PICTURES_WORD = /(?<![\p{L}\p{N}])(?:pictures|images|photos|pics|drawings|paintings|artworks|illustrations)(?![\p{L}\p{N}])/iu
+
+// An ask that changes it is for a new picture: "show me the lighthouse
+// picture again but at night", "give me the cat picture again, but make it
+// a dog". After the picture's name these words ask for a change, and "with",
+// "in", "at" and the like after what says it was made before too: "the
+// picture with the cat again" names the picture.
+const CHANGE = /(?<![\p{L}\p{N}])(?:but|instead|except|make|turn|change|edit|different|without|this time)(?![\p{L}\p{N}])/iu
+const CHANGE_AFTER = /(?<![\p{L}\p{N}])(?:with|in|at|on|as|into|more|less|bigger|smaller|larger|brighter|darker|add|remove)(?![\p{L}\p{N}])/iu
+// Where it was made, which changes nothing: "in the other chat".
+const MADE_IN = /(?<![\p{L}\p{N}])(?:in|from|at|on) (?:the|this|that|our|my|your|an?|another) (?:other |last |previous |earlier |first |same )?(?:chat|conversation|session|thread|tab|window)s?(?![\p{L}\p{N}])/giu
+const PICTURE_PAST_ALL = new RegExp(PICTURE_PAST.source, 'giu')
+
+function asksChange (text) {
+  const named = PICTURE_WORD.exec(text)
+  if (!named) return false
+  const from = named.index + named[0].length
+  if (CHANGE.test(text.slice(from).replace(MADE_IN, ' '))) return true
+  let past = 0
+  for (const m of text.matchAll(PICTURE_PAST_ALL)) past = m.index + m[0].length
+  return CHANGE_AFTER.test(text.slice(Math.max(from, past)).replace(MADE_IN, ' '))
+}
+
+/**
+ * For an ask to see a picture made before again: the pictures it may be,
+ * best first, as memory keeps them ({ sessionId, words, ts }), or null when
+ * it is no such ask. Those whose words share the most with the question,
+ * the newest first among them; with no such words, the newest, unless it
+ * asks for several. Only this computer's: another device's picture is not
+ * kept here.
+ * @param {Array<{ appId: string, sessionId?: string, role: string, content: string, ts?: string, device?: string }>} entries Oldest first.
+ * @param {string} question
+ */
+export function picturesToShow (entries, question) {
+  const text = String(question || '').slice(0, 4000).replace(/[‘’]/g, "'").trim()
+  if (!asksPictures(text) || !SHOW_AGAIN.test(text) || asksChange(text)) return null
+  const made = madePictures(entries).filter((m) => !m.e.device && m.e.sessionId)
+  const asked = topicsOf(text)
+  for (const word of PICTURE_ASKING) asked.delete(word)
+  if (!asked.size) return PICTURES_WORD.test(text) ? null : made.slice(-1).map(again)
+  const shared = (m) => [...topicWords(m.words).keys()].filter((word) => asked.has(word)).length
+  return made
+    .map((m, at) => ({ m, at, n: shared(m) }))
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n || b.at - a.at)
+    .map((x) => again(x.m))
+}
+
+function again ({ e, words }) {
+  return { sessionId: e.sessionId, words, ts: e.ts || '' }
+}
+
 /** The apps a question names, by their memory id: ['p2pmd'] for "what did we write in P2PMD?". */
 export function appsAsked (question) {
   const text = String(question || '').slice(0, 4000)
@@ -354,6 +412,22 @@ export function memoryContextWith (entries, question, { room = RELEVANT_CHARS, s
 // them.
 const PICTURE_ASKING = new Set('picture image photo pics pic drawing painting artwork illustration generate generated created drew drawn painted rendered remember recall'.split(' '))
 
+// The pictures memory keeps, oldest first, each once: { e, words } of
+// "Picture: words" answers, but those of the chat `sessionId`.
+function madePictures (entries, sessionId = '') {
+  const seen = new Set()
+  const made = []
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || e.role !== 'assistant' || typeof e.content !== 'string' || (sessionId && e.sessionId === sessionId)) continue
+    const words = MADE_PICTURE.exec(e.content.trim())?.[1]
+    const key = `${e.device || ''}\0${e.sessionId || ''}\0${e.ts || ''}\0${words}`
+    if (!words || seen.has(key)) continue
+    seen.add(key)
+    made.push({ e, words })
+  }
+  return made
+}
+
 /**
  * The pictures AI Chat made in earlier chats, for a question about them
  * (asksPictures): what each showed, when, with which model and on which
@@ -363,16 +437,7 @@ const PICTURE_ASKING = new Set('picture image photo pics pic drawing painting ar
  */
 function picturesMade (entries, question, { room = RELEVANT_CHARS, sessionId = '' } = {}) {
   const max = Math.min(RELEVANT_CHARS, Math.max(0, room))
-  const seen = new Set()
-  const made = []
-  for (const e of Array.isArray(entries) ? entries : []) {
-    if (!e || e.role !== 'assistant' || typeof e.content !== 'string' || (sessionId && e.sessionId === sessionId)) continue
-    const words = MADE_PICTURE.exec(e.content.trim())?.[1]
-    const key = `${e.device || ''}\0${e.sessionId || ''}\0${e.ts || ''}\0${words}`
-    if (!words || seen.has(key)) continue
-    seen.add(key)
-    made.push({ e, words: oneLine(words, LINE_CHARS) })
-  }
+  const made = madePictures(entries, sessionId).map(({ e, words }) => ({ e, words: oneLine(words, LINE_CHARS) }))
   const asked = topicsOf(String(question || '').slice(0, 4000))
   for (const word of PICTURE_ASKING) asked.delete(word)
   const about = made.filter((m) => [...topicWords(m.words).keys()].some((word) => asked.has(word)))

@@ -20,7 +20,7 @@ import { asksPrivacy, keepsOwn, keptOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
 import { chatTitle, showChatTitle } from './tab-title.js';
 import { aboutMeAnswer, answerModelIsSmall, appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, saidOfSelf, wantsMemory, withAppEntries } from './memory.js';
-import { asksPictures, memoryAbout } from './memory.js';
+import { asksPictures, memoryAbout, picturesToShow } from './memory.js';
 import { askedAs, pictureAsk, pictureChange } from './picture-ask.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
@@ -2348,6 +2348,45 @@ function madePicture(msgEl) {
   return { src: msgEl._mediaUrl, width: media.width, height: media.height, alt: media.prompt || 'Picture' };
 }
 
+// "Show me the lighthouse picture again": a picture made in an earlier
+// chat shows here again, from what this computer kept of it, and no model
+// is asked (memory.js picturesToShow). Asked, a model could only say which
+// chat it was in. This chat keeps a copy of its own: a chat deleted takes
+// its pictures with it. '' when it is no such ask, or none of the pictures
+// it may be is kept any more: the model answers from memory then.
+const PICTURE_AGAIN = 'Here it is again: ';
+async function showPictureAgain(msgEl, question, sessionId, signal) {
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return '';
+  let entries = [];
+  try { entries = await window.llmMemory.list({ appId: APP_ID, search: 'Picture: ', limit: PICTURE_LOOKBACK }); } catch { return ''; }
+  for (const made of picturesToShow(entries, question) || []) {
+    const kept = await madePictureOf(made);
+    if (signal.aborted) return '';
+    if (!kept) continue;
+    const media = cleanMedia({ ...kept.record, id: mediaId() });
+    const bytes = await kept.blob.arrayBuffer();
+    if (!media || signal.aborted) return '';
+    await putMedia(media, bytes, kept.type).catch(() => {});
+    await showMedia(msgEl, media, bytes);
+    return PICTURE_AGAIN + (media.prompt || made.words);
+  }
+  return '';
+}
+
+// A picture memory names, from the chat it was made in: its record and
+// bytes (media.js getMedia), or null when that chat or picture is gone.
+async function madePictureOf({ sessionId, words }) {
+  // As its record keeps the words: the first 500 characters (media.js).
+  const same = (a) => String(a || '').slice(0, 500).replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = same(words);
+  let messages = [];
+  try { messages = await store.chat(sessionId); } catch { return null; }
+  const found = [...messages].reverse().find((m) => m?.media?.kind === 'image' && same(m.media.prompt) === want);
+  if (!found) return null;
+  const got = await getMedia(found.media.id).catch(() => null);
+  return got?.kind === 'image' && got.blob ? { record: found.media, type: got.type, blob: got.blob } : null;
+}
+
 // An audio file of words read aloud with the voice from Settings.
 async function makeAudio(msgEl, thinking, words, signal, sessionId) {
   const voice = voiceBridge();
@@ -2691,6 +2730,15 @@ async function runInference() {
       assistantContent = saveAnswer({ builtin, why: asker?._folder?.why, path: asker?._folder?.path });
       made = true;
       started = true;
+    }
+    // A picture made before, asked to see again: shown from where it is kept.
+    if (!made && !folder) {
+      const again = await untilStop(showPictureAgain(msgEl, question, sessionId, controller.signal), controller.signal);
+      if (again) {
+        assistantContent = again;
+        made = true;
+        started = true;
+      }
     }
     // An ask for a picture or audio: a text model can't make either, so
     // AI Chat answers itself, with no model and no PeerSky docs.
