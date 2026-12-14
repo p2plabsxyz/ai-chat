@@ -480,6 +480,7 @@ function setIncognito(on) {
   incognitoBtn.title = on ? 'Leave incognito' : 'Incognito: this chat is not saved to memory';
   incognitoBtn.setAttribute('aria-label', on ? 'Leave incognito' : 'Incognito chat');
   incognitoNote.hidden = !on;
+  updateGhost();
   updatePlaceholder();
 }
 
@@ -1026,10 +1027,12 @@ document.addEventListener('peersky-ai-change', () => {
   dictation.stop();
 });
 
-// The ghost button: a chat that is not saved, and back. It shows only in a
-// new, empty chat: a chat with messages is kept, or not, as it began.
+// The ghost button: a chat that is not saved, and back. It shows in a new,
+// empty chat, and stays lit all through an incognito chat, which it leaves
+// for a new chat: a chat with messages is kept, or not, as it began. A
+// reload or a new chat ends an incognito chat, and the ghost with it.
 function updateGhost() {
-  incognitoBtn.hidden = !!messagesEl.querySelector('.message');
+  incognitoBtn.hidden = !incognito && !!messagesEl.querySelector('.message');
 }
 new MutationObserver(updateGhost).observe(messagesEl, { childList: true });
 updateGhost();
