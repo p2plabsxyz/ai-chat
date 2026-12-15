@@ -35,6 +35,13 @@ export const LIVE_MIN = RATE * 0.5
 export const LIVE_MAX = RATE * 12
 // Voice detection hears talking a little after it starts.
 const LIVE_LEAD = RATE * 0.8
+// What was said in full is written down from half a second before voice
+// detection noticed it, never from the stretch before, to a quarter second
+// after, as the phone does (VoiceEngine.swift): it notices quiet words
+// late, and the first of them went ("is the capital of France." for a
+// question said quietly that began "What").
+const LEAD_IN = RATE * 0.5
+const TAIL = RATE * 0.25
 
 /** When the next pass over the words so far may start, after one that began at `at` and took `took` ms. */
 export function nextLiveAt (at, took = 0) {
@@ -145,10 +152,187 @@ export function stateText (state) {
   }[state] || ''
 }
 
+// What voice mode says itself while a picture is made for a spoken
+// question, and once it shows in the chat or could not be made, in each
+// language the voice speaks (src/llm/voice/catalog.js SUPERTONIC_LANGUAGES),
+// as PeerSky on the phone says them. Whisper's Portuguese is Brazil's.
+export const VOICE_LINES = {
+  making: {
+    en: 'Making the picture.',
+    ar: 'جارٍ إنشاء الصورة.',
+    bg: 'Създавам изображението.',
+    cs: 'Vytvářím obrázek.',
+    da: 'Laver billedet.',
+    de: 'Das Bild wird erstellt.',
+    el: 'Δημιουργώ την εικόνα.',
+    es: 'Creando la imagen.',
+    et: 'Teen pilti.',
+    fi: 'Teen kuvaa.',
+    fr: 'Création de l’image.',
+    hi: 'तस्वीर बन रही है।',
+    hr: 'Izrađujem sliku.',
+    hu: 'Készítem a képet.',
+    id: 'Membuat gambar.',
+    it: 'Sto creando l’immagine.',
+    ja: '画像を生成しています。',
+    ko: '그림을 만들고 있어요.',
+    lt: 'Kuriu paveikslėlį.',
+    lv: 'Veidoju attēlu.',
+    nl: 'De afbeelding wordt gemaakt.',
+    pl: 'Tworzę obraz.',
+    pt: 'Criando a imagem.',
+    ro: 'Creez imaginea.',
+    ru: 'Создаю изображение.',
+    sk: 'Vytváram obrázok.',
+    sl: 'Ustvarjam sliko.',
+    sv: 'Skapar bilden.',
+    tr: 'Resim oluşturuluyor.',
+    uk: 'Створюю зображення.',
+    vi: 'Đang tạo ảnh.'
+  },
+  ready: {
+    en: 'The picture is ready in the chat.',
+    ar: 'الصورة جاهزة في الدردشة.',
+    bg: 'Изображението е готово в чата.',
+    cs: 'Obrázek je hotový v chatu.',
+    da: 'Billedet er klar i chatten.',
+    de: 'Das Bild ist fertig und im Chat.',
+    el: 'Η εικόνα είναι έτοιμη στη συνομιλία.',
+    es: 'La imagen está lista en el chat.',
+    et: 'Pilt on vestluses valmis.',
+    fi: 'Kuva on valmis keskustelussa.',
+    fr: 'L’image est prête dans la discussion.',
+    hi: 'तस्वीर चैट में तैयार है।',
+    hr: 'Slika je spremna u razgovoru.',
+    hu: 'A kép kész, ott van a csevegésben.',
+    id: 'Gambar sudah siap di obrolan.',
+    it: 'L’immagine è pronta nella chat.',
+    ja: '画像ができました。チャットにあります。',
+    ko: '그림이 채팅에 준비됐어요.',
+    lt: 'Paveikslėlis paruoštas pokalbyje.',
+    lv: 'Attēls ir gatavs tērzēšanā.',
+    nl: 'De afbeelding staat klaar in de chat.',
+    pl: 'Obraz jest gotowy na czacie.',
+    pt: 'A imagem está pronta na conversa.',
+    ro: 'Imaginea este gata în chat.',
+    ru: 'Изображение готово и уже в чате.',
+    sk: 'Obrázok je hotový v chate.',
+    sl: 'Slika je pripravljena v klepetu.',
+    sv: 'Bilden är klar i chatten.',
+    tr: 'Resim sohbette hazır.',
+    uk: 'Зображення готове й уже в чаті.',
+    vi: 'Ảnh đã sẵn sàng trong cuộc trò chuyện.'
+  },
+  failed: {
+    en: 'The picture could not be made.',
+    ar: 'تعذّر إنشاء الصورة.',
+    bg: 'Изображението не можа да бъде създадено.',
+    cs: 'Obrázek se nepodařilo vytvořit.',
+    da: 'Billedet kunne ikke laves.',
+    de: 'Das Bild konnte nicht erstellt werden.',
+    el: 'Δεν ήταν δυνατό να δημιουργηθεί η εικόνα.',
+    es: 'No se pudo crear la imagen.',
+    et: 'Pilti ei õnnestunud teha.',
+    fi: 'Kuvaa ei voitu tehdä.',
+    fr: 'L’image n’a pas pu être créée.',
+    hi: 'तस्वीर नहीं बन सकी।',
+    hr: 'Sliku nije bilo moguće izraditi.',
+    hu: 'A képet nem sikerült elkészíteni.',
+    id: 'Gambar tidak bisa dibuat.',
+    it: 'Non è stato possibile creare l’immagine.',
+    ja: '画像を生成できませんでした。',
+    ko: '그림을 만들지 못했어요.',
+    lt: 'Paveikslėlio sukurti nepavyko.',
+    lv: 'Attēlu neizdevās izveidot.',
+    nl: 'De afbeelding kon niet worden gemaakt.',
+    pl: 'Nie udało się utworzyć obrazu.',
+    pt: 'Não foi possível criar a imagem.',
+    ro: 'Imaginea nu a putut fi creată.',
+    ru: 'Не удалось создать изображение.',
+    sk: 'Obrázok sa nepodarilo vytvoriť.',
+    sl: 'Slike ni bilo mogoče ustvariti.',
+    sv: 'Bilden kunde inte skapas.',
+    tr: 'Resim oluşturulamadı.',
+    uk: 'Не вдалося створити зображення.',
+    vi: 'Không thể tạo ảnh.'
+  }
+}
+
+/**
+ * One of VOICE_LINES in the language the person spoke (a Whisper code),
+ * else in English, with the language to say it in.
+ * @returns {{ text: string, lang: string }}
+ */
+export function voiceLine (key, heard = '') {
+  const lines = VOICE_LINES[key] || {}
+  const lang = typeof heard === 'string' && Object.prototype.hasOwnProperty.call(lines, heard) ? heard : 'en'
+  return { text: lines[lang] || '', lang }
+}
+
 /** Text worth sending: words, not a cough written down as "(cough)". */
 export function heardWords (text) {
   const s = String(text ?? '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
   return /[\p{L}\p{N}]/u.test(s) && s.length >= 2 ? s : ''
+}
+
+// Whisper's slips, never what a person said: as someone started to talk,
+// voice mode showed "XXXXAAAAAAAAACAXAXAX" or "Draw a picture of a picture
+// of a picture of ..." for a moment. One letter five times running, or two
+// to four of them four times; the same words four times running (one
+// word, five times); in writing with no spaces, the same few characters
+// four times running; or more than anyone says in the time. A word said
+// twice or three times ("one plus one plus one plus one") is no slip. The
+// same rule as PeerSky on the phone (app/ai/voice/speech-text.mjs).
+const LETTER_RUN = /(\p{L})\1{4,}|(\p{L}{2,4})\2{3,}/u
+// Scripts written with no spaces between words.
+const NO_SPACE_LETTER = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}]'
+const NO_SPACES = new RegExp(NO_SPACE_LETTER, 'u')
+const CHARACTER_LOOP = new RegExp(`(${NO_SPACE_LETTER}[^\\s\\p{P}\\p{N}]{1,11}?)\\1{3,}`, 'u')
+// Letters a second, spaces left out: fast speech is about 15.
+const MOST_PER_SECOND = 25
+const LONGEST_LOOP = 12
+
+const plainWord = (word) => word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '')
+
+// The first place the same words come over and over: where, how many words, how many times.
+function wordLoop (words) {
+  const plain = words.map(plainWord)
+  for (let size = 1; size <= LONGEST_LOOP; size++) {
+    const need = size === 1 ? 5 : 4
+    for (let at = 0; at + size * need <= plain.length; at++) {
+      // Words, not numbers or signs: "1 + 1 + 1 + 1" is a question.
+      if (!plain.slice(at, at + size).some((word) => /\p{L}/u.test(word))) continue
+      let times = 1
+      while (at + (times + 1) * size <= plain.length && plain.slice(at + times * size, at + (times + 1) * size).join(' ') === plain.slice(at, at + size).join(' ')) times++
+      if (times >= need) return { at, size, times }
+    }
+  }
+  return null
+}
+
+/** Whether text Whisper wrote is one of its slips. seconds: how much audio it came from, if known. */
+export function speechSlip (text, seconds = 0) {
+  const s = String(text ?? '').trim()
+  if (!s) return false
+  if (LETTER_RUN.test(s) || CHARACTER_LOOP.test(s.replace(/\s+/g, ''))) return true
+  if (wordLoop(s.split(/\s+/))) return true
+  const length = Number(seconds) > 0 ? s.replace(/\s+/g, '').length : 0
+  return length > MOST_PER_SECOND * Number(seconds) + 20
+}
+
+/**
+ * What was said in full, without Whisper's slips: words said over and over
+ * once, and no letter runs (the word they are in goes; in writing with no
+ * spaces, the run is said once).
+ */
+export function withoutSlips (text) {
+  let words = String(text ?? '').split(/\s+/).filter(Boolean)
+    .map((word) => (LETTER_RUN.test(word) && NO_SPACES.test(word) ? word.replace(new RegExp(LETTER_RUN.source, 'gu'), (run, one, few) => one || few) : word))
+    .filter((word) => word && !LETTER_RUN.test(word))
+  for (let loop = wordLoop(words); loop; loop = wordLoop(words)) {
+    words = [...words.slice(0, loop.at + loop.size), ...words.slice(loop.at + loop.size * loop.times)]
+  }
+  return words.map((word) => word.replace(new RegExp(CHARACTER_LOOP.source, 'gu'), '$1')).join(' ')
 }
 
 function el (tag, cls, text) {
@@ -230,9 +414,12 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     const captions = el('div', 'vm-captions')
     parts.heard = el('p', 'vm-heard')
     parts.said = el('div', 'vm-said md')
+    // A picture the answer made, small: it is in the chat too.
+    parts.picture = el('img', 'vm-picture')
+    parts.picture.hidden = true
     parts.setup = el('p', 'vm-setup')
     parts.setup.hidden = true
-    captions.append(parts.heard, parts.said, parts.setup)
+    captions.append(parts.heard, parts.said, parts.picture, parts.setup)
     const controls = el('div', 'vm-controls')
     parts.mute = button('Mute', './assets/svg/mic-off.svg', () => setMuted(!muted))
     parts.stop = button('Stop', './assets/svg/stop.svg', () => interrupt())
@@ -291,7 +478,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     Promise.resolve(v.transcribe({ pcm: new Int16Array(RATE / 2).buffer, language: 'en' })).catch(() => {})
     player = new PlayerKind({
       onLevel: (l) => { if (player) player.level = l },
-      onIdle: () => { if (speech?.ended && !speech.queue.length && !speech.busy) finishSpeaking() }
+      onIdle: () => idle()
     })
     mic = new MicKind({
       onLevel: (l) => { level = l },
@@ -492,9 +679,10 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     Promise.resolve(voice().transcribe({ pcm: pcm.buffer, language: heardLang || 'auto' }))
       .then((result) => {
         const words = heardWords(result?.text)
-        if (live !== mine || !open || !words) return
+        // Whisper's slips never show: the words before stay.
+        if (live !== mine || !open || !words || speechSlip(words, pcm.length / RATE)) return
         // A new question: the last answer goes once its words show.
-        if (!mine.shown && !mine.base) parts.said.textContent = ''
+        if (!mine.shown && !mine.base) clearSaid()
         mine.shown = true
         parts.heard.textContent = mine.base ? `${mine.base} ${words}` : words
         parts.heard.classList.add('live')
@@ -525,16 +713,18 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   }
 
   async function said (seg) {
+    // What is written down (LEAD_IN, TAIL).
+    const span = { start: Math.min(seg.start, Math.max(seg.start - LEAD_IN, heardTo, chunks[0]?.at ?? 0)), end: Math.max(seg.end, Math.min(seg.end + TAIL, keptEnd())) }
     heardTo = Math.max(heardTo, seg.end)
     // The words so far keep showing until the whole stretch is written down.
     const shown = live
     live = null
-    const pcm = stretch(seg)
-    if (pcm.length < RATE * 0.2) {
+    if (seg.end - seg.start < RATE * 0.2) {
       live = shown
       endLive(true)
       return
     }
+    const pcm = stretch(span)
     if (state !== 'speaking') setState('thinking')
     let result
     saying++
@@ -549,7 +739,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       return
     }
     saying--
-    const words = heardWords(result?.text)
+    const words = heardWords(withoutSlips(result?.text))
     if (!open) return
     if (!live) parts.heard.classList.remove('live')
     if (!words) {
@@ -575,12 +765,12 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     }
     // Said before any of the answer was: the words join the question.
     if (speech && !speech.spoken && typeof add === 'function') {
-      await join(words, seg)
+      await join(words, span)
       return
     }
     parts.heard.textContent = words
-    parts.said.textContent = ''
-    await ask(words, seg.start)
+    clearSaid()
+    await ask(words, span.start)
   }
 
   // A spoken question and its answer as it comes: the answer's sentences in
@@ -590,7 +780,7 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
   function begin (question, from) {
     cut = false
     setState('thinking')
-    const mine = { question, from, queue: [], busy: false, ended: false, feed: new SentenceFeed(), text: '', playing: null, spoken: false, held: talking >= INTERRUPT_FEEDS || saying > 0, wake: null }
+    const mine = { question, from, queue: [], busy: false, ended: false, feed: new SentenceFeed(), text: '', playing: null, spoken: false, held: talking >= INTERRUPT_FEEDS || saying > 0, wake: null, making: false, step: '' }
     // Settles true once the answer begins to be said, false when it never
     // will be: AI Chat keeps it only then (llm-chat.js runInference).
     let settle = null
@@ -607,7 +797,16 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       // What the answer does meanwhile, in typed chat's words (status.js):
       // "Searching the web for ...", under the circle while it thinks.
       step (text) {
-        if (speech === mine && state === 'thinking' && parts.state) parts.state.textContent = text || stateText(state)
+        if (speech !== mine) return
+        mine.step = typeof text === 'string' ? text : ''
+        if (state === 'thinking' && parts.state) parts.state.textContent = mine.step || stateText(state)
+      },
+      // A picture is being made for the question: voice mode says so, once,
+      // and thinks meanwhile, saying under the circle how far it is (step).
+      making () {
+        if (speech !== mine || mine.making) return
+        mine.making = true
+        own(mine, 'making')
       },
       delta (text) {
         if (speech !== mine) return
@@ -628,15 +827,24 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
         showSaid('', true)
       },
       // sources: a web answer's, which its [n] open, as in the chat.
-      end ({ answer, aborted, sources } = {}) {
+      // picture: the one it made ({ src, width, height, alt }), said to be
+      // in the chat and shown small here, in place of its words.
+      end ({ answer, aborted, sources, picture } = {}) {
         if (speech !== mine) return
         setTap(null)
         if (aborted) { mine.settle(false); return }
-        if (mine.text || answer) showSaid(mine.text || answer, false, sources)
-        if (!mine.text && answer) for (const sentence of mine.feed.push(answer)) line(mine, sentence)
+        if (typeof picture?.src === 'string' && picture.src) {
+          own(mine, 'ready', picture)
+        } else if (mine.making && !mine.text && !answer) {
+          // Being made, and none came: said too, never left to wait.
+          own(mine, 'failed')
+        } else {
+          if (mine.text || answer) showSaid(mine.text || answer, false, sources)
+          if (!mine.text && answer) for (const sentence of mine.feed.push(answer)) line(mine, sentence)
+        }
         for (const sentence of mine.feed.flush()) line(mine, sentence)
         mine.ended = true
-        if (!mine.queue.length && !mine.busy && !player?.playing) finishSpeaking()
+        idle()
       }
     })
     return mine
@@ -673,12 +881,12 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     player?.stop()
     let question = `${was.question} ${words}`
     parts.heard.textContent = question
-    parts.said.textContent = ''
+    clearSaid()
     const mine = begin(question, was.from)
     if (was.from >= 0 && chunks[0]?.at <= was.from && seg.end - was.from <= RATE * 30) {
       saying++
       try {
-        const whole = heardWords((await voice().transcribe({ pcm: stretch({ start: was.from, end: seg.end }).buffer, language: heardLang || 'auto' }))?.text)
+        const whole = heardWords(withoutSlips((await voice().transcribe({ pcm: stretch({ start: was.from, end: seg.end }).buffer, language: heardLang || 'auto' }))?.text))
         if (whole) question = whole
       } catch {}
       saying--
@@ -715,6 +923,41 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     parts.said.scrollTop = parts.said.scrollHeight
   }
 
+  // The answer's words and its picture go: a new question.
+  function clearSaid () {
+    parts.said.textContent = ''
+    showPicture(null)
+  }
+
+  // The picture an answer made, small under its words, until the next question.
+  function showPicture (picture) {
+    const img = parts.picture
+    if (!img) return
+    if (typeof picture?.src !== 'string' || !picture.src) {
+      img.hidden = true
+      img.removeAttribute('src')
+      return
+    }
+    img.alt = typeof picture.alt === 'string' && picture.alt ? picture.alt.slice(0, 300) : 'Picture'
+    const width = Number(picture.width) > 0 ? Number(picture.width) : 0
+    const height = Number(picture.height) > 0 ? Number(picture.height) : 0
+    if (width && height) {
+      img.width = width
+      img.height = height
+    }
+    img.src = picture.src
+    img.hidden = false
+  }
+
+  // Voice mode's own words for the answer (VOICE_LINES): shown in place of
+  // its words, with the picture when one came, and said in their language.
+  function own (mine, key, picture = null) {
+    const spoken = voiceLine(key, heardLang)
+    showSaid(spoken.text)
+    showPicture(picture)
+    line(mine, spoken)
+  }
+
   function showSlow (text) {
     if (!parts.slow) return
     parts.slow.textContent = typeof text === 'string' ? text.slice(0, 200) : ''
@@ -743,9 +986,11 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
     try {
       for (;;) {
         if (speech !== mine || !mine.queue.length) break
-        const sentence = mine.queue.shift()
+        const next = mine.queue.shift()
+        // Voice mode's own words come with their language.
+        const sentence = typeof next === 'string' ? next : next.text
         const v = voice()
-        const lang = speechLang(sentence, heardLang)
+        const lang = typeof next === 'string' ? speechLang(sentence, heardLang) : next.lang
         let id = null
         try {
           ({ id } = await v.speak({ text: sentence, lang }))
@@ -770,7 +1015,20 @@ export function createVoiceMode ({ root, voice, send, stopAnswer, whenIdle, setT
       }
     } finally {
       mine.busy = false
-      if (speech === mine && mine.ended && !mine.queue.length && !player?.playing) finishSpeaking()
+      if (speech === mine) idle()
+    }
+  }
+
+  // Nothing left to say for now: the answer is over, or a picture is still
+  // being made and it thinks again, saying how far it is.
+  function idle () {
+    const mine = speech
+    if (!mine || mine.queue.length || mine.busy || player?.playing) return
+    if (mine.ended) {
+      finishSpeaking()
+    } else if (mine.making && state === 'speaking') {
+      setState('thinking')
+      if (mine.step) parts.state.textContent = mine.step
     }
   }
 

@@ -18,8 +18,9 @@ import { VOICE_ANSWERS, VOICE_MAX_TOKENS, createVoiceMode } from './voice-mode.j
 import { openAnswer } from './places.js';
 import { asksPrivacy, keepsOwn, keptOwn, privacyFacts } from './privacy.js';
 import { NEW_CHAT, Shelf } from './chats.js';
+import { chatTitle, showChatTitle } from './tab-title.js';
 import { aboutMeAnswer, answerModelIsSmall, appsAsked, asksAboutMe, asksRecent, meshEntries, memoryContextWith, pointsBack, questionsToKeep, saidOfSelf, wantsMemory, withAppEntries } from './memory.js';
-import { asksPictures, memoryAbout } from './memory.js';
+import { asksPictures, memoryAbout, picturesToShow } from './memory.js';
 import { askedAs, pictureAsk, pictureChange } from './picture-ask.js';
 import { stepFor, stepLine, thinkingLine } from './status.js';
 import { pdfExportProblem } from './pdf-export-problem.js';
@@ -266,10 +267,11 @@ function bubbleText(bubble) {
 }
 
 // The person's words in their bubble: plain text, its first lines and Read
-// more when it is long.
+// more when it is long. An edited first question names the tab anew.
 function setQuestion(bubble, text) {
   setBubble(bubble, text);
   foldLong(bubble, text);
+  updateTitle();
 }
 
 // Errors, Cancelled and No answer are PeerSky's own words, shown as they are.
@@ -480,6 +482,7 @@ function setIncognito(on) {
   incognitoBtn.title = on ? 'Leave incognito' : 'Incognito: this chat is not saved to memory';
   incognitoBtn.setAttribute('aria-label', on ? 'Leave incognito' : 'Incognito chat');
   incognitoNote.hidden = !on;
+  updateGhost();
   updatePlaceholder();
 }
 
@@ -872,6 +875,7 @@ document.getElementById('rename-save').addEventListener('click', () => {
     saveTitle(ctxTargetSession, newTitle);
     const item = historyList.querySelector(`.history-item[data-session-id="${ctxTargetSession}"]`);
     if (item) item.querySelector('.history-item-title').textContent = newTitle;
+    updateTitle();
   }
   document.getElementById('rename-modal').classList.remove('open');
   ctxTargetSession = null;
@@ -1026,13 +1030,28 @@ document.addEventListener('peersky-ai-change', () => {
   dictation.stop();
 });
 
-// The ghost button: a chat that is not saved, and back. It shows only in a
-// new, empty chat: a chat with messages is kept, or not, as it began.
+// The ghost button: a chat that is not saved, and back. It shows in a new,
+// empty chat, and stays lit all through an incognito chat, which it leaves
+// for a new chat: a chat with messages is kept, or not, as it began. A
+// reload or a new chat ends an incognito chat, and the ghost with it.
 function updateGhost() {
-  incognitoBtn.hidden = !!messagesEl.querySelector('.message');
+  incognitoBtn.hidden = !incognito && !!messagesEl.querySelector('.message');
 }
 new MutationObserver(updateGhost).observe(messagesEl, { childList: true });
 updateGhost();
+
+// The tab is named after the chat on screen (tab-title.js): as one opens,
+// gets its first question or a new name, or a new chat starts.
+function updateTitle() {
+  const first = messagesEl.querySelector('.message[data-role="user"]');
+  showChatTitle(chatTitle({
+    name: getTitles()[currentSessionId],
+    question: first ? bubbleText(first.querySelector('.msg-bubble')) : '',
+    file: first?._attached?.[0]?.name,
+    incognito: isIncognito(currentSessionId)
+  }));
+}
+new MutationObserver(updateTitle).observe(messagesEl, { childList: true });
 incognitoBtn.addEventListener('click', () => {
   startNewSession({ incognito: !incognito });
   loadSidebar();
@@ -2278,8 +2297,9 @@ async function meshPicture(prompt, signal, show) {
 
 // A picture for an ask, on this computer or another of the person's
 // devices, shown under the answer and kept with the chat on this computer.
-// Resolves with the answer's text, or '' when stopped.
-async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = 'here') {
+// Resolves with the answer's text, or '' when stopped. Asked in voice mode
+// (tap), voice mode says it is being made and shows how far it is.
+async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = 'here', tap = null) {
   const bridge = window._llmBridge;
   const job = 'pic-' + mediaId();
   const bar = document.createElement('div');
@@ -2288,8 +2308,11 @@ async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = '
   bar.appendChild(fill);
   thinking.textContent = 'Generating…';
   thinking.after(bar);
+  tap?.making?.();
+  tap?.step?.(thinking.textContent);
   const show = (e, device = '') => {
     thinking.textContent = e.waiting ? waitText(e.waiting) : pictureStep(e) + (device ? ' on ' + device : '');
+    tap?.step?.(thinking.textContent);
     const share = pictureShare(e);
     if (share !== null) fill.style.width = Math.round(share * 100) + '%';
   };
@@ -2316,6 +2339,52 @@ async function makePicture(msgEl, thinking, prompt, signal, sessionId, where = '
     signal.removeEventListener('abort', onAbort);
     bar.remove();
   }
+}
+
+// The picture this answer made, as voice mode shows it small: null for any other answer.
+function madePicture(msgEl) {
+  const media = msgEl._media;
+  if (media?.kind !== 'image' || typeof msgEl._mediaUrl !== 'string' || !msgEl._mediaUrl) return null;
+  return { src: msgEl._mediaUrl, width: media.width, height: media.height, alt: media.prompt || 'Picture' };
+}
+
+// "Show me the lighthouse picture again": a picture made in an earlier
+// chat shows here again, from what this computer kept of it, and no model
+// is asked (memory.js picturesToShow). Asked, a model could only say which
+// chat it was in. This chat keeps a copy of its own: a chat deleted takes
+// its pictures with it. '' when it is no such ask, or none of the pictures
+// it may be is kept any more: the model answers from memory then.
+const PICTURE_AGAIN = 'Here it is again: ';
+async function showPictureAgain(msgEl, question, sessionId, signal) {
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return '';
+  let entries = [];
+  try { entries = await window.llmMemory.list({ appId: APP_ID, search: 'Picture: ', limit: PICTURE_LOOKBACK }); } catch { return ''; }
+  for (const made of picturesToShow(entries, question) || []) {
+    const kept = await madePictureOf(made);
+    if (signal.aborted) return '';
+    if (!kept) continue;
+    const media = cleanMedia({ ...kept.record, id: mediaId() });
+    const bytes = await kept.blob.arrayBuffer();
+    if (!media || signal.aborted) return '';
+    await putMedia(media, bytes, kept.type).catch(() => {});
+    await showMedia(msgEl, media, bytes);
+    return PICTURE_AGAIN + (media.prompt || made.words);
+  }
+  return '';
+}
+
+// A picture memory names, from the chat it was made in: its record and
+// bytes (media.js getMedia), or null when that chat or picture is gone.
+async function madePictureOf({ sessionId, words }) {
+  // As its record keeps the words: the first 500 characters (media.js).
+  const same = (a) => String(a || '').slice(0, 500).replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = same(words);
+  let messages = [];
+  try { messages = await store.chat(sessionId); } catch { return null; }
+  const found = [...messages].reverse().find((m) => m?.media?.kind === 'image' && same(m.media.prompt) === want);
+  if (!found) return null;
+  const got = await getMedia(found.media.id).catch(() => null);
+  return got?.kind === 'image' && got.blob ? { record: found.media, type: got.type, blob: got.blob } : null;
 }
 
 // An audio file of words read aloud with the voice from Settings.
@@ -2413,10 +2482,10 @@ async function askOf(question, chat) {
 // An ask for a picture or audio: made here when PeerSky can (a picture
 // model, a voice), else AI Chat's own answer saying what to get. Resolves
 // with the answer's text.
-async function makeIt(ask, { msgEl, thinking, signal, sessionId, question }) {
+async function makeIt(ask, { msgEl, thinking, signal, sessionId, question, tap = null }) {
   if (ask.make === 'image') {
     if (ask.can !== true) return cannotText(ask.why) || NO_GENERATOR;
-    return makePicture(msgEl, thinking, ask.prompt || question, signal, sessionId, ask.where === 'mesh' ? 'mesh' : 'here');
+    return makePicture(msgEl, thinking, ask.prompt || question, signal, sessionId, ask.where === 'mesh' ? 'mesh' : 'here', tap);
   }
   if (ask.audio === 'music') return NO_MUSIC;
   if (ask.can !== true) return cannotText(ask.why) || NO_VOICE;
@@ -2662,13 +2731,22 @@ async function runInference() {
       made = true;
       started = true;
     }
+    // A picture made before, asked to see again: shown from where it is kept.
+    if (!made && !folder) {
+      const again = await untilStop(showPictureAgain(msgEl, question, sessionId, controller.signal), controller.signal);
+      if (again) {
+        assistantContent = again;
+        made = true;
+        started = true;
+      }
+    }
     // An ask for a picture or audio: a text model can't make either, so
     // AI Chat answers itself, with no model and no PeerSky docs.
     const ask = made ? null : await untilStop(askOf(question, chat), controller.signal);
     const kind = ask?.make === 'image' || ask?.make === 'audio' ? ask.make : null;
     if (kind && !controller.signal.aborted) {
       // Made here, or AI Chat's own answer: the model is not asked.
-      assistantContent = await makeIt(ask, { msgEl, thinking, signal: controller.signal, sessionId, question });
+      assistantContent = await makeIt(ask, { msgEl, thinking, signal: controller.signal, sessionId, question, tap });
       made = true;
       started = true;
     }
@@ -3005,7 +3083,7 @@ async function runInference() {
     thinking.remove();
     draw();
     const answer = splitThink(assistantContent).answer;
-    tap?.end({ answer, aborted: controller.signal.aborted, sources });
+    tap?.end({ answer, aborted: controller.signal.aborted, sources, picture: madePicture(msgEl) });
     // A spoken answer is kept once voice mode begins to say it: words said
     // before that join the question and start it over (addToQuestion).
     if (tap?.heard && answer.trim() && !controller.signal.aborted) {
