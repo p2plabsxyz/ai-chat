@@ -10,7 +10,7 @@ import { followList, phaseAfter, whenSent } from './queue.js';
 import { answerLine, cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { speechLang } from './voice.js';
-import { cannotText, copyButton, copyText, editAction, errorText, foldLong, growingBox, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { actionButton, cannotText, copyButton, copyText, editAction, errorText, foldLong, growingBox, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
 import { createDictation, joinWords } from './dictation.js';
 import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, putMedia, seconds } from './media.js';
 import { store } from './store.js';
@@ -32,18 +32,13 @@ import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText
 import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initFolder, offerFolder, openFolderStream, showFolder, usedFolder } from './folder-ui.js';
 import { saveAnswer, savesFile } from './folder.js';
 import { asksWhole, readInParts, tooLong, withNotes } from './whole.js';
+import { SYSTEM_PROMPT, askedText, isAnswer, isNotice, joinTurns, unanswered } from './prompt.js';
+import { cleanVersions, switched, versionText, withEdit } from './versions.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, MIN_PAGES_TOKENS, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
   stepText, webNote, webOn, webTitle, withSources
 } from './web.js';
-
-const SYSTEM_PROMPT =
-  'You are PeerSky, the built-in assistant of the PeerSky Browser. ' +
-  'PeerSky is a local-first, peer-to-peer browser created by P2P Labs. ' +
-  'You value privacy, decentralization, autonomy, and community-driven publishing. ' +
-  'Give smart, accurate answers. If unclear, say so. ' +
-  'Never help with harmful, illegal, or privacy-violating activities.';
 
 const APP_ID  = 'ai-chat';
 // How many of the newest memory entries a question's memory is picked from.
@@ -225,10 +220,11 @@ async function keepCutAnswer(sessionId) {
   if (!text.trim() || isNotice(text)) return;
   const asked = chat.slice(0, -1);
   // Kept already: it was stopped by hand, and went to memory then.
-  if (!questionsToKeep(asked.map(m => ({ role: m.dataset.role, kept: !m._unkept }))).length) return;
+  if (!questionsToKeep(asked.map(m => ({ role: roleOf(m), kept: !m._unkept }))).length) return;
   const ts = new Date().toISOString();
   await keepQuestions(asked, sessionId, ts);
   await saveToMemory('assistant', text, sessionId, { model: String(last._route?.model || '').slice(0, 128), route: last._route || null, web: last._webNote || null, ts });
+  last._ts = ts;
   saveMessages();
 }
 
@@ -248,7 +244,7 @@ function forgetMessages(els) {
     entries.push({ role, content: content.slice(0, 100000) });
   }
   if (!entries.length) return;
-  Promise.resolve(window.aiChatStore.dropFromMemory({ sessionId, entries })).then(() => loadSidebar()).catch(() => {});
+  return Promise.resolve(window.aiChatStore.dropFromMemory({ sessionId, entries })).then(() => loadSidebar()).catch(() => {});
 }
 
 // The chat shown, as it is now, kept by PeerSky (store.js).
@@ -272,11 +268,6 @@ function setQuestion(bubble, text) {
   setBubble(bubble, text);
   foldLong(bubble, text);
   updateTitle();
-}
-
-// Errors, Cancelled and No answer are PeerSky's own words, shown as they are.
-function isNotice(text) {
-  return /^(⚠️? |✕ )/.test(text);
 }
 
 // A bubble's text: an answer is drawn from its markdown, everything else is
@@ -437,6 +428,9 @@ function messageRecord(m) {
   if (m._site) rec.site = m._site;
   // The steps it took in the chat's folder.
   if (m._folderSteps?.length) rec.steps = m._folderSteps;
+  // When memory got it, and the other versions of an edited question.
+  if (m._ts) rec.ts = m._ts;
+  if (m._versions) rec.versions = m._versions.list;
   return rec;
 }
 
@@ -1676,13 +1670,17 @@ function addMessage(role, content, save = true, route = null, attached = null, w
       // One answer at a time: a second would take over Stop from the first.
       if (run) { say('Wait for the answer, or stop it, before you edit.'); return; }
       const msgs = [...messagesEl.querySelectorAll('.message')];
-      // The message as it was and all that came after it leave memory with
-      // the page: the new words are kept with their answer.
-      forgetMessages(msgs.slice(msgs.indexOf(div)));
+      const after = msgs.slice(msgs.indexOf(div) + 1);
+      // The message as it was, and all that came after it, stay as a
+      // version of it, out of memory: the new words are kept with their answer.
+      div._versions = withEdit(div._versions, shownVersion(div, after));
+      forgetMessages([div, ...after]);
       div._unkept = true;
+      div._ts = null;
       setQuestion(bubble, newContent);
       edit.close();
-      msgs.slice(msgs.indexOf(div) + 1).forEach(m => m.remove());
+      after.forEach(m => m.remove());
+      drawVersions(div);
       runInference();
     });
     actions.appendChild(edit.button);
@@ -1691,10 +1689,14 @@ function addMessage(role, content, save = true, route = null, attached = null, w
     const retryBtn = retryButton(() => {
       if (run) { say('Wait for the answer, or stop it, before you retry.'); return; }
       const allMsgs = [...messagesEl.querySelectorAll('.message')];
-      const idx = allMsgs.indexOf(div);
-      // The answer Retry replaces, and anything after it, leave memory too.
-      forgetMessages(allMsgs.slice(idx));
-      allMsgs.slice(idx).forEach(m => m.remove());
+      const after = allMsgs.slice(allMsgs.indexOf(div) + 1);
+      // Messages sent after it that got no answer stay, and the new answer
+      // is theirs too. The answer Retry replaces, and anything else after
+      // it, leave memory too.
+      const waiting = after.some(m => roleOf(m) === 'assistant') ? [] : after.filter(m => m.dataset.role === 'user');
+      const gone = [div, ...after.filter(m => !waiting.includes(m))];
+      forgetMessages(gone);
+      gone.forEach(m => m.remove());
       runInference();
     });
     actions.appendChild(retryBtn);
@@ -1712,6 +1714,11 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   if (role === 'user' && !content && filesEl) bubble.hidden = true;
   if (role === 'user') foldLong(bubble, content);
   if (role === 'user' && extra?.unkept === true) div._unkept = true;
+  if (typeof extra?.ts === 'string') div._ts = extra.ts.slice(0, 40);
+  if (role === 'user' && extra?.versions) {
+    div._versions = cleanVersions(extra.versions);
+    drawVersions(div);
+  }
   if (role === 'assistant') {
     setMessageRoute(div, cleanRoute(route));
     // Drawn before it was in the message: its sources go under it now.
@@ -1737,6 +1744,88 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   followDown();
   if (save) saveMessages();
   return div;
+}
+
+// The version of an edited question on screen, to keep: its words, when
+// memory got it, and the messages after it.
+function shownVersion(div, after) {
+  const version = { content: bubbleText(div.querySelector('.msg-bubble')), after: after.map(messageRecord) };
+  if (div._ts) version.ts = div._ts;
+  return version;
+}
+
+// "‹ 2/3 ›" under a question the person edited: which version is on screen.
+function drawVersions(div) {
+  let nav = div.querySelector(':scope > .msg-versions');
+  const versions = div._versions;
+  if (!versions) {
+    nav?.remove();
+    return;
+  }
+  if (!nav) {
+    nav = document.createElement('div');
+    nav.className = 'msg-versions';
+    const back = actionButton('./assets/svg/chevron-left.svg', 'Previous version');
+    const text = document.createElement('span');
+    text.className = 'msg-versions-text';
+    const next = actionButton('./assets/svg/chevron-right.svg', 'Next version');
+    back.addEventListener('click', () => showVersion(div, div._versions.at - 1));
+    next.addEventListener('click', () => showVersion(div, div._versions.at + 1));
+    nav.append(back, text, next);
+    div.querySelector(':scope > .msg-actions').before(nav);
+  }
+  const [back, text, next] = nav.children;
+  text.textContent = versionText(versions);
+  back.disabled = versions.at === 0;
+  next.disabled = versions.at === versions.list.length - 1;
+}
+
+// Another version of an edited question on screen, with the chat that came
+// after it. Memory then has the versions on screen only.
+async function showVersion(div, to) {
+  if (run) { say('Wait for the answer, or stop it, before you switch versions.'); return; }
+  const sessionId = currentSessionId;
+  const msgs = [...messagesEl.querySelectorAll('.message')];
+  const after = msgs.slice(msgs.indexOf(div) + 1);
+  const turn = switched(div._versions, to, shownVersion(div, after));
+  if (!turn) return;
+  const forgotten = forgetMessages([div, ...after]);
+  after.forEach(m => m.remove());
+  div._versions = turn.versions;
+  div._ts = turn.next.ts || null;
+  div._unkept = true;
+  setQuestion(div.querySelector('.msg-bubble'), turn.next.content);
+  drawVersions(div);
+  const drawn = turn.next.after.map(m => addMessage(m.role, m.content, false, m.route, m.files, m.web, m));
+  saveMessages();
+  div.querySelector(':scope > .msg-versions button:not(:disabled)')?.focus();
+  await forgotten;
+  if (await rememberChat([div, ...drawn], sessionId) && sessionId === currentSessionId) saveMessages();
+}
+
+// The questions and answers of a chat put back on screen go to memory, as
+// they did when they were answered, at their own time. True when any went.
+async function rememberChat(els, sessionId) {
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return false;
+  let asked = [];
+  let kept = false;
+  for (const m of els) {
+    if (m.dataset.role === 'user') {
+      asked.push(m);
+      continue;
+    }
+    const text = bubbleText(m.querySelector('.msg-bubble'));
+    if (!isAnswer(text)) continue;
+    const ts = m._ts || new Date().toISOString();
+    for (const q of asked) {
+      await saveToMemory('user', bubbleText(q.querySelector('.msg-bubble')), sessionId, { files: (q._attached || []).map(f => f.name), ts: q._ts || ts });
+      q._unkept = false;
+    }
+    asked = [];
+    await saveToMemory('assistant', text, sessionId, { model: String(m._media?.model || m._route?.model || '').slice(0, 128), route: m._route || null, web: m._webNote || null, ts });
+    kept = true;
+  }
+  return kept;
 }
 
 // The line above an answer, as PeerSky on the phone shows it: the model,
@@ -1943,9 +2032,10 @@ async function shrunk(item, side, bytes = Infinity) {
 // chat: the answer's own chat's messages, as they were when it started:
 // the person may be in another chat by the time this runs.
 async function buildRequest(system, info, answerEl, search = false, chat = null, { lean = null, answerTokens = 0 } = {}) {
-  // An answer stopped before any words is not part of what the model reads.
+  // An answer stopped before any words, or PeerSky's own notice (an
+  // error), is not part of what the model reads, and answers nothing.
   const all = (chat || [...messagesEl.querySelectorAll('.message')])
-    .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !bubbleText(m.querySelector('.msg-bubble')).trim()));
+    .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !isAnswer(bubbleText(m.querySelector('.msg-bubble')))));
   await picturesBack(all);
   let lastAnswer = -1;
   all.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
@@ -2089,10 +2179,10 @@ async function requestFor(system, info, els, { fresh, search, again, wanted }) {
   let note = '';
   const build = () => [
     { role: 'system', content: system },
-    ...els.map((m, i) => ({
+    ...joinTurns(els.map((m, i) => ({
       role: m.dataset.role,
       content: m.dataset.role === 'user' ? messageContent(texts[i], taken.get(m) || [], m === last ? note : '') : texts[i]
-    }))
+    })))
   ];
   let messages = build();
   // The size is estimated above; past the limit, pictures go, oldest first.
@@ -2414,10 +2504,12 @@ function lastAnswerText(answerEl) {
   return text && !isNotice(text) && !OWN_REPLIES.has(text) && !cannotText(text) ? text : '';
 }
 
-// The question an answer is for: the last message sent before it.
+// What an answer is for: every message sent since the last answer, as one.
+// Two sent before an answer came are both answered.
 function lastQuestion(answerEl, chat = null) {
-  const users = (chat || [...messagesEl.querySelectorAll('.message')]).filter(m => m !== answerEl && m.dataset.role === 'user');
-  return bubbleText(users.at(-1)?.querySelector('.msg-bubble')).trim();
+  const els = (chat || [...messagesEl.querySelectorAll('.message')]).filter(m => m !== answerEl);
+  const texts = els.map(m => bubbleText(m.querySelector('.msg-bubble')));
+  return askedText(unanswered(els.map((m, i) => ({ role: m.dataset.role, text: texts[i] }))).map(i => texts[i]));
 }
 
 // What came before the question being asked: the last answer, the question
@@ -2425,7 +2517,7 @@ function lastQuestion(answerEl, chat = null) {
 function lastTurns(chat) {
   const text = (i) => (i >= 0 ? bubbleText(chat[i].querySelector('.msg-bubble')).trim() : '');
   const back = (from, role) => {
-    for (let i = from; i >= 0; i--) if (chat[i].dataset.role === role) return i;
+    for (let i = from; i >= 0; i--) if (chat[i].dataset.role === role && (role !== 'assistant' || isAnswer(bubbleText(chat[i].querySelector('.msg-bubble'))))) return i;
     return -1;
   };
   const answer = back(chat.length - 1, 'assistant');
@@ -2437,7 +2529,7 @@ function lastTurns(chat) {
 function hasFreshFiles() {
   const els = [...messagesEl.querySelectorAll('.message')];
   let last = -1;
-  els.forEach((m, i) => { if (m.dataset.role === 'assistant' && bubbleText(m.querySelector('.msg-bubble'))) last = i; });
+  els.forEach((m, i) => { if (m.dataset.role === 'assistant' && isAnswer(bubbleText(m.querySelector('.msg-bubble')))) last = i; });
   return els.slice(last + 1).some(m => m.dataset.role === 'user' && (m._files?.length || m._attached?.length));
 }
 
@@ -2663,7 +2755,7 @@ async function runInference() {
   const question = lastQuestion(msgEl, chat);
   // The files that go with the question: what the model reads first.
   let answered = -1;
-  chat.forEach((m, i) => { if (m.dataset.role === 'assistant' && bubbleText(m.querySelector('.msg-bubble'))) answered = i; });
+  chat.forEach((m, i) => { if (m.dataset.role === 'assistant' && isAnswer(bubbleText(m.querySelector('.msg-bubble')))) answered = i; });
   const sent = chat.slice(answered + 1).filter(m => m.dataset.role === 'user').flatMap(m => m._files || []);
   const own = stepFor(question, sent);
   setDoing(own);
@@ -2806,7 +2898,7 @@ async function runInference() {
     // facts, true for the way AI is set up here (privacy.js).
     const facts = !made && asksPrivacy(question) ? '\n\n' + privacyFacts({ builtin, publicMesh: publicMeshOn(info?.route) }) : '';
     // An ask whose answer may point to a service: private, open ones (start.js SERVICES).
-    const services = !made && !facts && servicesAsked(question) ? ' ' + SERVICES : '';
+    const services = !made && !facts && servicesAsked(question) ? '\n\n' + SERVICES : '';
     // A question about the person's last work, or one that points back
     // ("which rivers did I ask about on my Studio?"), is answered from
     // memory when memory has it: no web search, whose "could not check the
@@ -3112,6 +3204,7 @@ async function runInference() {
       const ts = new Date().toISOString();
       keptQuestions = await keepQuestions(chat, sessionId, ts);
       await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: msgEl._media?.model || route?.model || modelName(), route, web: msgEl._webNote, ts });
+      msgEl._ts = ts;
     }
   } catch (err) {
     stop();
@@ -3137,6 +3230,7 @@ async function runInference() {
       const ts = new Date().toISOString();
       keptQuestions = await keepQuestions(chat, sessionId, ts).catch(() => false);
       await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: route?.model || modelName(), route, web: msgEl._webNote, ts });
+      msgEl._ts = ts;
     } else { failed = true; showError(msgEl, errorText(err)); }
   } finally {
     controller.signal.removeEventListener('abort', stop);
@@ -3305,14 +3399,21 @@ async function saveToMemory(role, content, sessionId = currentSessionId, { model
   } catch {}
 }
 
+// A message's part in the chat: a notice, or an answer stopped before any
+// words, answers nothing.
+function roleOf(m) {
+  return m.dataset.role === 'assistant' && !isAnswer(bubbleText(m.querySelector('.msg-bubble'))) ? 'notice' : m.dataset.role;
+}
+
 // The questions an answer answers, kept in memory just before it and at its
 // time (memory.js questionsToKeep): those sent since the last answer that
 // memory does not have yet. True when it kept any.
 async function keepQuestions(chat, sessionId, ts) {
-  const picked = questionsToKeep(chat.map(m => ({ role: m.dataset.role, kept: !m._unkept })));
+  const picked = questionsToKeep(chat.map(m => ({ role: roleOf(m), kept: !m._unkept })));
   for (const i of picked) {
     const m = chat[i];
     m._unkept = false;
+    m._ts = ts;
     await saveToMemory('user', bubbleText(m.querySelector('.msg-bubble')), sessionId, { files: (m._attached || []).map(f => f.name), ts });
   }
   return picked.length > 0;

@@ -417,6 +417,16 @@
       .msg-action-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; color: var(--text); }
       .msg-action-btn .icon { width: 15px; height: 15px; }
       .msg-action-btn.done { color: var(--accent); }
+      /* "‹ 2/3 ›" under a question that was edited: always seen, with Copy
+         and Edit beside it. */
+      .msg-versions {
+        position: absolute; bottom: 0; right: 0;
+        display: flex; align-items: center;
+        font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums;
+      }
+      .msg-versions-text { min-width: 2.4em; text-align: center; }
+      .msg-versions .msg-action-btn:disabled { opacity: 0.35; cursor: default; background: none; color: var(--muted); }
+      .message.msg-user:has(> .msg-versions) .msg-actions { right: 88px; }
 
       .message.msg-user:has(.msg-edit-area.open) { width: min(80%, 640px); }
       .msg-edit-area { display: none; flex-direction: column; gap: 6px; margin-top: 6px; width: 100%; }
@@ -787,7 +797,7 @@
       /* ── Print (fallback if peersky IPC unavailable) ── */
       @media print {
         @page { margin: 1.5cm 1.5cm 2cm; size: A4; }
-        #sidebar, #message-form, .msg-actions, .msg-edit-area, .msg-read-more, #drop-overlay,
+        #sidebar, #message-form, .msg-actions, .msg-versions, .msg-edit-area, .msg-read-more, #drop-overlay,
         #chat-ctx-menu, .modal-overlay, #chat-header, .chat-footer,
         .msg-reasoning, .msg-settings-link, .peersky-welcome { display: none !important; }
         .sources-row { flex-wrap: wrap; overflow: visible; }
