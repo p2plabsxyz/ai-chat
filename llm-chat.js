@@ -10,7 +10,7 @@ import { followList, phaseAfter, whenSent } from './queue.js';
 import { answerLine, cleanRoute, devicesText, labelFor, leavesComputer, modelName as routeModelName, splitText, stageNames, waitText, waitsOnDevices, withServed } from './route.js';
 import { REPEAT_NOTE, repeatCut } from './repeat.js';
 import { speechLang } from './voice.js';
-import { cannotText, copyButton, copyText, editAction, errorText, foldLong, growingBox, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
+import { actionButton, cannotText, copyButton, copyText, editAction, errorText, foldLong, growingBox, readAloudButton, retryButton, sayIn, stopReading, voiceBridge } from './msg-actions.js';
 import { createDictation, joinWords } from './dictation.js';
 import { cleanMedia, fileName, getMedia, mediaId, moveOldMedia, pictureCaption, putMedia, seconds } from './media.js';
 import { store } from './store.js';
@@ -33,6 +33,7 @@ import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initF
 import { saveAnswer, savesFile } from './folder.js';
 import { asksWhole, readInParts, tooLong, withNotes } from './whole.js';
 import { SYSTEM_PROMPT, askedText, isAnswer, isNotice, joinTurns, unanswered } from './prompt.js';
+import { cleanVersions, switched, versionText, withEdit } from './versions.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, MIN_PAGES_TOKENS, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -223,6 +224,7 @@ async function keepCutAnswer(sessionId) {
   const ts = new Date().toISOString();
   await keepQuestions(asked, sessionId, ts);
   await saveToMemory('assistant', text, sessionId, { model: String(last._route?.model || '').slice(0, 128), route: last._route || null, web: last._webNote || null, ts });
+  last._ts = ts;
   saveMessages();
 }
 
@@ -242,7 +244,7 @@ function forgetMessages(els) {
     entries.push({ role, content: content.slice(0, 100000) });
   }
   if (!entries.length) return;
-  Promise.resolve(window.aiChatStore.dropFromMemory({ sessionId, entries })).then(() => loadSidebar()).catch(() => {});
+  return Promise.resolve(window.aiChatStore.dropFromMemory({ sessionId, entries })).then(() => loadSidebar()).catch(() => {});
 }
 
 // The chat shown, as it is now, kept by PeerSky (store.js).
@@ -426,6 +428,9 @@ function messageRecord(m) {
   if (m._site) rec.site = m._site;
   // The steps it took in the chat's folder.
   if (m._folderSteps?.length) rec.steps = m._folderSteps;
+  // When memory got it, and the other versions of an edited question.
+  if (m._ts) rec.ts = m._ts;
+  if (m._versions) rec.versions = m._versions.list;
   return rec;
 }
 
@@ -1665,13 +1670,17 @@ function addMessage(role, content, save = true, route = null, attached = null, w
       // One answer at a time: a second would take over Stop from the first.
       if (run) { say('Wait for the answer, or stop it, before you edit.'); return; }
       const msgs = [...messagesEl.querySelectorAll('.message')];
-      // The message as it was and all that came after it leave memory with
-      // the page: the new words are kept with their answer.
-      forgetMessages(msgs.slice(msgs.indexOf(div)));
+      const after = msgs.slice(msgs.indexOf(div) + 1);
+      // The message as it was, and all that came after it, stay as a
+      // version of it, out of memory: the new words are kept with their answer.
+      div._versions = withEdit(div._versions, shownVersion(div, after));
+      forgetMessages([div, ...after]);
       div._unkept = true;
+      div._ts = null;
       setQuestion(bubble, newContent);
       edit.close();
-      msgs.slice(msgs.indexOf(div) + 1).forEach(m => m.remove());
+      after.forEach(m => m.remove());
+      drawVersions(div);
       runInference();
     });
     actions.appendChild(edit.button);
@@ -1705,6 +1714,11 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   if (role === 'user' && !content && filesEl) bubble.hidden = true;
   if (role === 'user') foldLong(bubble, content);
   if (role === 'user' && extra?.unkept === true) div._unkept = true;
+  if (typeof extra?.ts === 'string') div._ts = extra.ts.slice(0, 40);
+  if (role === 'user' && extra?.versions) {
+    div._versions = cleanVersions(extra.versions);
+    drawVersions(div);
+  }
   if (role === 'assistant') {
     setMessageRoute(div, cleanRoute(route));
     // Drawn before it was in the message: its sources go under it now.
@@ -1730,6 +1744,88 @@ function addMessage(role, content, save = true, route = null, attached = null, w
   followDown();
   if (save) saveMessages();
   return div;
+}
+
+// The version of an edited question on screen, to keep: its words, when
+// memory got it, and the messages after it.
+function shownVersion(div, after) {
+  const version = { content: bubbleText(div.querySelector('.msg-bubble')), after: after.map(messageRecord) };
+  if (div._ts) version.ts = div._ts;
+  return version;
+}
+
+// "‹ 2/3 ›" under a question the person edited: which version is on screen.
+function drawVersions(div) {
+  let nav = div.querySelector(':scope > .msg-versions');
+  const versions = div._versions;
+  if (!versions) {
+    nav?.remove();
+    return;
+  }
+  if (!nav) {
+    nav = document.createElement('div');
+    nav.className = 'msg-versions';
+    const back = actionButton('./assets/svg/chevron-left.svg', 'Previous version');
+    const text = document.createElement('span');
+    text.className = 'msg-versions-text';
+    const next = actionButton('./assets/svg/chevron-right.svg', 'Next version');
+    back.addEventListener('click', () => showVersion(div, div._versions.at - 1));
+    next.addEventListener('click', () => showVersion(div, div._versions.at + 1));
+    nav.append(back, text, next);
+    div.querySelector(':scope > .msg-actions').before(nav);
+  }
+  const [back, text, next] = nav.children;
+  text.textContent = versionText(versions);
+  back.disabled = versions.at === 0;
+  next.disabled = versions.at === versions.list.length - 1;
+}
+
+// Another version of an edited question on screen, with the chat that came
+// after it. Memory then has the versions on screen only.
+async function showVersion(div, to) {
+  if (run) { say('Wait for the answer, or stop it, before you switch versions.'); return; }
+  const sessionId = currentSessionId;
+  const msgs = [...messagesEl.querySelectorAll('.message')];
+  const after = msgs.slice(msgs.indexOf(div) + 1);
+  const turn = switched(div._versions, to, shownVersion(div, after));
+  if (!turn) return;
+  const forgotten = forgetMessages([div, ...after]);
+  after.forEach(m => m.remove());
+  div._versions = turn.versions;
+  div._ts = turn.next.ts || null;
+  div._unkept = true;
+  setQuestion(div.querySelector('.msg-bubble'), turn.next.content);
+  drawVersions(div);
+  const drawn = turn.next.after.map(m => addMessage(m.role, m.content, false, m.route, m.files, m.web, m));
+  saveMessages();
+  div.querySelector(':scope > .msg-versions button:not(:disabled)')?.focus();
+  await forgotten;
+  if (await rememberChat([div, ...drawn], sessionId) && sessionId === currentSessionId) saveMessages();
+}
+
+// The questions and answers of a chat put back on screen go to memory, as
+// they did when they were answered, at their own time. True when any went.
+async function rememberChat(els, sessionId) {
+  if (!memoryEnabled || !window.llmMemory || isIncognito(sessionId)) return false;
+  let asked = [];
+  let kept = false;
+  for (const m of els) {
+    if (m.dataset.role === 'user') {
+      asked.push(m);
+      continue;
+    }
+    const text = bubbleText(m.querySelector('.msg-bubble'));
+    if (!isAnswer(text)) continue;
+    const ts = m._ts || new Date().toISOString();
+    for (const q of asked) {
+      await saveToMemory('user', bubbleText(q.querySelector('.msg-bubble')), sessionId, { files: (q._attached || []).map(f => f.name), ts: q._ts || ts });
+      q._unkept = false;
+    }
+    asked = [];
+    await saveToMemory('assistant', text, sessionId, { model: String(m._media?.model || m._route?.model || '').slice(0, 128), route: m._route || null, web: m._webNote || null, ts });
+    kept = true;
+  }
+  return kept;
 }
 
 // The line above an answer, as PeerSky on the phone shows it: the model,
@@ -3108,6 +3204,7 @@ async function runInference() {
       const ts = new Date().toISOString();
       keptQuestions = await keepQuestions(chat, sessionId, ts);
       await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: msgEl._media?.model || route?.model || modelName(), route, web: msgEl._webNote, ts });
+      msgEl._ts = ts;
     }
   } catch (err) {
     stop();
@@ -3133,6 +3230,7 @@ async function runInference() {
       const ts = new Date().toISOString();
       keptQuestions = await keepQuestions(chat, sessionId, ts).catch(() => false);
       await saveToMemory('assistant', withSources(answer, sources), sessionId, { model: route?.model || modelName(), route, web: msgEl._webNote, ts });
+      msgEl._ts = ts;
     } else { failed = true; showError(msgEl, errorText(err)); }
   } finally {
     controller.signal.removeEventListener('abort', stop);
@@ -3315,6 +3413,7 @@ async function keepQuestions(chat, sessionId, ts) {
   for (const i of picked) {
     const m = chat[i];
     m._unkept = false;
+    m._ts = ts;
     await saveToMemory('user', bubbleText(m.querySelector('.msg-bubble')), sessionId, { files: (m._attached || []).map(f => f.name), ts });
   }
   return picked.length > 0;
