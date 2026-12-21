@@ -32,18 +32,12 @@ import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText
 import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initFolder, offerFolder, openFolderStream, showFolder, usedFolder } from './folder-ui.js';
 import { saveAnswer, savesFile } from './folder.js';
 import { asksWhole, readInParts, tooLong, withNotes } from './whole.js';
+import { SYSTEM_PROMPT, isNotice } from './prompt.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, MIN_PAGES_TOKENS, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
   stepText, webNote, webOn, webTitle, withSources
 } from './web.js';
-
-const SYSTEM_PROMPT =
-  'You are PeerSky, the built-in assistant of the PeerSky Browser. ' +
-  'PeerSky is a local-first, peer-to-peer browser created by P2P Labs. ' +
-  'You value privacy, decentralization, autonomy, and community-driven publishing. ' +
-  'Give smart, accurate answers. If unclear, say so. ' +
-  'Never help with harmful, illegal, or privacy-violating activities.';
 
 const APP_ID  = 'ai-chat';
 // How many of the newest memory entries a question's memory is picked from.
@@ -272,11 +266,6 @@ function setQuestion(bubble, text) {
   setBubble(bubble, text);
   foldLong(bubble, text);
   updateTitle();
-}
-
-// Errors, Cancelled and No answer are PeerSky's own words, shown as they are.
-function isNotice(text) {
-  return /^(⚠️? |✕ )/.test(text);
 }
 
 // A bubble's text: an answer is drawn from its markdown, everything else is
@@ -2806,7 +2795,7 @@ async function runInference() {
     // facts, true for the way AI is set up here (privacy.js).
     const facts = !made && asksPrivacy(question) ? '\n\n' + privacyFacts({ builtin, publicMesh: publicMeshOn(info?.route) }) : '';
     // An ask whose answer may point to a service: private, open ones (start.js SERVICES).
-    const services = !made && !facts && servicesAsked(question) ? ' ' + SERVICES : '';
+    const services = !made && !facts && servicesAsked(question) ? '\n\n' + SERVICES : '';
     // A question about the person's last work, or one that points back
     // ("which rivers did I ask about on my Studio?"), is answered from
     // memory when memory has it: no web search, whose "could not check the
