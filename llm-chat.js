@@ -32,7 +32,7 @@ import { NEEDS_WEB, hasLinks, linkLabel, linksOf, readQuestionLinks, readingText
 import { drawFolderSteps, endFolder, folderEvent, folderFor, forgetFolder, initFolder, offerFolder, openFolderStream, showFolder, usedFolder } from './folder-ui.js';
 import { saveAnswer, savesFile } from './folder.js';
 import { asksWhole, readInParts, tooLong, withNotes } from './whole.js';
-import { SYSTEM_PROMPT, isNotice } from './prompt.js';
+import { SYSTEM_PROMPT, askedText, isAnswer, isNotice, joinTurns, unanswered } from './prompt.js';
 import { ANSWER_NOW, ASK_FIRST, SERVICES, SLOW_AFTER, SLOW_NOTE, answersAsk, asksFirst, pickSuggestions, servicesAsked, slowAfter, trustLine } from './start.js';
 import {
   FILES_WEB_RESERVE, MIN_PAGES_TOKENS, WEB_RESERVE, filesNote, isIconUrl, linkCitations, linksNote, mapRecord, mapView, noteReason, saveWeb, searchStep, showIcons, sourceHosts, sourcesList, splitSources,
@@ -219,7 +219,7 @@ async function keepCutAnswer(sessionId) {
   if (!text.trim() || isNotice(text)) return;
   const asked = chat.slice(0, -1);
   // Kept already: it was stopped by hand, and went to memory then.
-  if (!questionsToKeep(asked.map(m => ({ role: m.dataset.role, kept: !m._unkept }))).length) return;
+  if (!questionsToKeep(asked.map(m => ({ role: roleOf(m), kept: !m._unkept }))).length) return;
   const ts = new Date().toISOString();
   await keepQuestions(asked, sessionId, ts);
   await saveToMemory('assistant', text, sessionId, { model: String(last._route?.model || '').slice(0, 128), route: last._route || null, web: last._webNote || null, ts });
@@ -1680,10 +1680,14 @@ function addMessage(role, content, save = true, route = null, attached = null, w
     const retryBtn = retryButton(() => {
       if (run) { say('Wait for the answer, or stop it, before you retry.'); return; }
       const allMsgs = [...messagesEl.querySelectorAll('.message')];
-      const idx = allMsgs.indexOf(div);
-      // The answer Retry replaces, and anything after it, leave memory too.
-      forgetMessages(allMsgs.slice(idx));
-      allMsgs.slice(idx).forEach(m => m.remove());
+      const after = allMsgs.slice(allMsgs.indexOf(div) + 1);
+      // Messages sent after it that got no answer stay, and the new answer
+      // is theirs too. The answer Retry replaces, and anything else after
+      // it, leave memory too.
+      const waiting = after.some(m => roleOf(m) === 'assistant') ? [] : after.filter(m => m.dataset.role === 'user');
+      const gone = [div, ...after.filter(m => !waiting.includes(m))];
+      forgetMessages(gone);
+      gone.forEach(m => m.remove());
       runInference();
     });
     actions.appendChild(retryBtn);
@@ -1932,9 +1936,10 @@ async function shrunk(item, side, bytes = Infinity) {
 // chat: the answer's own chat's messages, as they were when it started:
 // the person may be in another chat by the time this runs.
 async function buildRequest(system, info, answerEl, search = false, chat = null, { lean = null, answerTokens = 0 } = {}) {
-  // An answer stopped before any words is not part of what the model reads.
+  // An answer stopped before any words, or PeerSky's own notice (an
+  // error), is not part of what the model reads, and answers nothing.
   const all = (chat || [...messagesEl.querySelectorAll('.message')])
-    .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !bubbleText(m.querySelector('.msg-bubble')).trim()));
+    .filter(m => m !== answerEl && !(m.dataset.role === 'assistant' && !isAnswer(bubbleText(m.querySelector('.msg-bubble')))));
   await picturesBack(all);
   let lastAnswer = -1;
   all.forEach((m, i) => { if (m.dataset.role === 'assistant') lastAnswer = i; });
@@ -2078,10 +2083,10 @@ async function requestFor(system, info, els, { fresh, search, again, wanted }) {
   let note = '';
   const build = () => [
     { role: 'system', content: system },
-    ...els.map((m, i) => ({
+    ...joinTurns(els.map((m, i) => ({
       role: m.dataset.role,
       content: m.dataset.role === 'user' ? messageContent(texts[i], taken.get(m) || [], m === last ? note : '') : texts[i]
-    }))
+    })))
   ];
   let messages = build();
   // The size is estimated above; past the limit, pictures go, oldest first.
@@ -2403,10 +2408,12 @@ function lastAnswerText(answerEl) {
   return text && !isNotice(text) && !OWN_REPLIES.has(text) && !cannotText(text) ? text : '';
 }
 
-// The question an answer is for: the last message sent before it.
+// What an answer is for: every message sent since the last answer, as one.
+// Two sent before an answer came are both answered.
 function lastQuestion(answerEl, chat = null) {
-  const users = (chat || [...messagesEl.querySelectorAll('.message')]).filter(m => m !== answerEl && m.dataset.role === 'user');
-  return bubbleText(users.at(-1)?.querySelector('.msg-bubble')).trim();
+  const els = (chat || [...messagesEl.querySelectorAll('.message')]).filter(m => m !== answerEl);
+  const texts = els.map(m => bubbleText(m.querySelector('.msg-bubble')));
+  return askedText(unanswered(els.map((m, i) => ({ role: m.dataset.role, text: texts[i] }))).map(i => texts[i]));
 }
 
 // What came before the question being asked: the last answer, the question
@@ -2414,7 +2421,7 @@ function lastQuestion(answerEl, chat = null) {
 function lastTurns(chat) {
   const text = (i) => (i >= 0 ? bubbleText(chat[i].querySelector('.msg-bubble')).trim() : '');
   const back = (from, role) => {
-    for (let i = from; i >= 0; i--) if (chat[i].dataset.role === role) return i;
+    for (let i = from; i >= 0; i--) if (chat[i].dataset.role === role && (role !== 'assistant' || isAnswer(bubbleText(chat[i].querySelector('.msg-bubble'))))) return i;
     return -1;
   };
   const answer = back(chat.length - 1, 'assistant');
@@ -2426,7 +2433,7 @@ function lastTurns(chat) {
 function hasFreshFiles() {
   const els = [...messagesEl.querySelectorAll('.message')];
   let last = -1;
-  els.forEach((m, i) => { if (m.dataset.role === 'assistant' && bubbleText(m.querySelector('.msg-bubble'))) last = i; });
+  els.forEach((m, i) => { if (m.dataset.role === 'assistant' && isAnswer(bubbleText(m.querySelector('.msg-bubble')))) last = i; });
   return els.slice(last + 1).some(m => m.dataset.role === 'user' && (m._files?.length || m._attached?.length));
 }
 
@@ -2652,7 +2659,7 @@ async function runInference() {
   const question = lastQuestion(msgEl, chat);
   // The files that go with the question: what the model reads first.
   let answered = -1;
-  chat.forEach((m, i) => { if (m.dataset.role === 'assistant' && bubbleText(m.querySelector('.msg-bubble'))) answered = i; });
+  chat.forEach((m, i) => { if (m.dataset.role === 'assistant' && isAnswer(bubbleText(m.querySelector('.msg-bubble')))) answered = i; });
   const sent = chat.slice(answered + 1).filter(m => m.dataset.role === 'user').flatMap(m => m._files || []);
   const own = stepFor(question, sent);
   setDoing(own);
@@ -3294,11 +3301,17 @@ async function saveToMemory(role, content, sessionId = currentSessionId, { model
   } catch {}
 }
 
+// A message's part in the chat: a notice, or an answer stopped before any
+// words, answers nothing.
+function roleOf(m) {
+  return m.dataset.role === 'assistant' && !isAnswer(bubbleText(m.querySelector('.msg-bubble'))) ? 'notice' : m.dataset.role;
+}
+
 // The questions an answer answers, kept in memory just before it and at its
 // time (memory.js questionsToKeep): those sent since the last answer that
 // memory does not have yet. True when it kept any.
 async function keepQuestions(chat, sessionId, ts) {
-  const picked = questionsToKeep(chat.map(m => ({ role: m.dataset.role, kept: !m._unkept })));
+  const picked = questionsToKeep(chat.map(m => ({ role: roleOf(m), kept: !m._unkept })));
   for (const i of picked) {
     const m = chat[i];
     m._unkept = false;
