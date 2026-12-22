@@ -13,7 +13,7 @@
 // (inertLinks). Open in new window serves the site on this computer only,
 // and nothing is published without a click.
 
-import { PREVIEW_CSP, PREVIEW_SANDBOX, RUN_SANDBOX, SITE_TYPES, siteDocument, siteFolder, siteHasScripts, siteOf, sitePageTitle, sitePublishFolder, siteRecord } from './site.js';
+import { PREVIEW_CSP, PREVIEW_SANDBOX, RUN_SANDBOX, SITE_TYPES, siteDocument, siteFolder, siteHasScripts, siteLink, siteOf, sitePageTitle, sitePublishFolder, siteRecord } from './site.js';
 import { STORAGE_SHIM, inertLinks, publish } from '../peerpad/share.js';
 import { copyText } from './msg-actions.js';
 
@@ -188,7 +188,7 @@ export function showSite(msgEl, answer, saved = null, {
     try {
       const files = site.files.map(f => new File([f.text], f.path, { type: SITE_TYPES[f.path.slice(f.path.lastIndexOf('.') + 1).toLowerCase()] }));
       const folder = via === 'hyper' ? sitePublishFolder(named) : siteFolder(named || sitePageTitle(site));
-      const url = await publish({ protocol: via, files, folder, driveName: SITE_DRIVE, origin: location.href });
+      const url = siteLink(await publish({ protocol: via, files, folder, driveName: SITE_DRIVE, origin: location.href }), site);
       msgEl._site = siteRecord({ links: [...(msgEl._site?.links || []), { url, title: named }] });
       drawLinks();
       form.hidden = true;
